@@ -7,7 +7,7 @@
   "promotions": [
     {
       "TITLE" : "Critical",
-      "APPS" : ["Google Chrome, Firefox"],
+      "APPS" : ["Google Chrome", "Firefox"],
       "TIME" : 2,
       "PROMOTE_FROM" : "testing",
       "PROMOTE_TO" : "production"
