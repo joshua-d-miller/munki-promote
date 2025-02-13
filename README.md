@@ -26,7 +26,7 @@ Copy the munkipromotetemplate.json as munkipromote.json and configure the variab
   "promotions": [
     {
       "TITLE" : "Critical", <-- Title of your promotion group
-      "APPS" : ["Google Chrome, Firefox"], <-- Apps you want to promote in quotes and separated by commas
+      "APPS" : ["Google Chrome", "Firefox"], <-- Apps you want to promote in quotes and separated by commas
       "TIME" : 2, <-- The amount of days the file has not been modified to signal promotion
       "PROMOTE_FROM" : "testing", <-- Catalog to Promote from
       "PROMOTE_TO" : "production" <-- Catalog to Promote to
