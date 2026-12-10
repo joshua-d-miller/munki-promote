@@ -8,7 +8,7 @@ Requirements
 
 **munki** - Obviously
 
-**Python 3** - Tested with Python 3.8.0
+**Python 3.7+** - The script runs with `python3` on your `PATH`. On a Mac with Munki installed you can use Munki's bundled Python instead: `/usr/local/munki/munki-python munkipromote`
 
 **Your Repo accessible via SMB mount or other means**
 
@@ -20,19 +20,33 @@ Copy the munkipromotetemplate.json as munkipromote.json and configure the variab
 {
   "main": {
     "REPO" : "/Volumes/munki/repo", <-- Your Munki Repo Location Here
-    "MAKECATALOGS" : "" <-- Your Makecatalogs location if not using the default
+    "MAKECATALOGS" : null, <-- Your makecatalogs location if not /usr/local/munki/makecatalogs
     "TEAMS_WEBHOOK": "" <-- Enter your incoming WebHook here if you'd like the output to be sent to Teams
   },
   "promotions": [
     {
       "TITLE" : "Critical", <-- Title of your promotion group
-      "APPS" : ["Google Chrome, Firefox"], <-- Apps you want to promote in quotes and separated by commas
+      "APPS" : ["Google Chrome", "Firefox"], <-- Munki item names to promote, each in its own quotes
       "TIME" : 2, <-- The amount of days the file has not been modified to signal promotion
       "PROMOTE_FROM" : "testing", <-- Catalog to Promote from
       "PROMOTE_TO" : "production" <-- Catalog to Promote to
     }
   ]
 }
+```
+
+How it works
+------------
+
+For each promotion group, any pkginfo in `PROMOTE_FROM` whose file has not been modified for `TIME` days has its catalogs set to `PROMOTE_TO`. If anything was promoted, `makecatalogs` runs afterwards. Groups with missing keys are skipped with a message.
+
+Because age is the pkginfo file's modification time, copying the repo (rsync, git checkout) resets the clock for every item.
+
+Testing
+-------
+
+```
+python3 test_munkipromote.py
 ```
 
 Jenkins Config
