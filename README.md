@@ -49,14 +49,32 @@ Testing
 python3 test_munkipromote.py
 ```
 
-Jenkins Config
---------------
+Usage
+-----
 
-What you can do is configure this to automatically work with Jenkins.  This file is now an executable so you can actually just export the path of where you synced the repository (ex. /Users/macadmin/Documents/munki-promote) by using this command:
+```
+munkipromote [--config PATH] [--repo PATH] [--dry-run]
+```
 
-**export PATH=$PATH:/Users/macadmin/Documents/munki-promote**
+- `--config` - config file to use (default: `munkipromote.json` next to the script)
+- `--repo` - Munki repo path; overrides `REPO` in the config
+- `--dry-run` - show what would be promoted without changing anything, running makecatalogs or sending notifications
+- `MUNKIPROMOTE_TEAMS_WEBHOOK` - environment variable; overrides `TEAMS_WEBHOOK` in the config so the webhook can live in your CI's secret store
 
-Put this at the beginning of your job script and you won't have to worry about adding it permanently.
+The script exits with `1` if anything failed (a promotion group with bad settings, a pkginfo that couldn't be written, makecatalogs, or the Teams notification), so a CI job shows as failed. Other promotion groups still run.
+
+Running in CI
+-------------
+
+Run munkipromote on a schedule from CI, on a runner or agent that has the Munki repo locally or mounted (for example on the Munki server itself). Keep `munkipromote` and your `munkipromote.json` in a git repo the job checks out. Ready-to-copy examples are in [`examples/`](examples):
+
+- [`Jenkinsfile`](examples/Jenkinsfile) - weekday cron trigger, no concurrent builds, `DRY_RUN` parameter
+- [`github-actions.yml`](examples/github-actions.yml) - schedule plus a manual "Run workflow" button with a dry-run option, on a self-hosted runner
+- [`gitlab-ci.yml`](examples/gitlab-ci.yml) - pipeline schedule on a tagged runner
+
+Each example stops two runs from overlapping. Edit the repo path and the runner label to match your setup.
+
+Don't use a job that checks the Munki repo out of git: a fresh checkout gives every pkginfo a new modification time, so nothing would ever be old enough to promote.
 
 Notes
 -----

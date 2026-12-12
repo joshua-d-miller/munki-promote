@@ -2,12 +2,14 @@
 '''
 Munki Promote
 
-Reads munkipromote.json (next to this script) and moves pkginfo items
-from one catalog to another once their pkginfo file has not been
-modified for the configured number of days, then runs makecatalogs.
+Reads munkipromote.json (next to this script, or --config) and moves
+pkginfo items from one catalog to another once their pkginfo file has
+not been modified for the configured number of days, then runs
+makecatalogs. Exits non-zero if anything failed, so CI jobs go red.
 
 Joshua D. Miller - josh@psu.edu
 '''
+import argparse
 import json
 import os
 import plistlib
@@ -18,38 +20,60 @@ from datetime import datetime, timedelta
 
 DEFAULT_MAKECATALOGS = '/usr/local/munki/makecatalogs'
 REQUIRED_KEYS = ('TITLE', 'APPS', 'TIME', 'PROMOTE_FROM', 'PROMOTE_TO')
+WEBHOOK_ENV = 'MUNKIPROMOTE_TEAMS_WEBHOOK'
+
+
+def parse_args():
+    '''Command line options; all optional so old setups keep working.'''
+    script_path = os.path.dirname(os.path.realpath(sys.argv[0]))
+    parser = argparse.ArgumentParser(
+        description='Promote Munki items between catalogs.')
+    parser.add_argument(
+        '--config', default=os.path.join(script_path, 'munkipromote.json'),
+        help='Path to munkipromote.json (default: next to this script)')
+    parser.add_argument(
+        '--repo', help='Munki repo path (overrides REPO in the config)')
+    parser.add_argument(
+        '--dry-run', action='store_true',
+        help='Show what would be promoted without changing anything')
+    return parser.parse_args()
 
 
 def main():
-    '''Read the config, run each promotion group, then rebuild catalogs.'''
-    script_path = os.path.dirname(os.path.realpath(sys.argv[0]))
-    conf_file = os.path.join(script_path, 'munkipromote.json')
+    '''Read the config, run each promotion group, then rebuild catalogs.
+    Returns the exit code: 0 if everything worked, 1 otherwise.'''
+    args = parse_args()
     try:
-        with open(conf_file, 'rb') as json_config:
+        with open(args.config, 'rb') as json_config:
             config = json.load(json_config)
-        main_config = config['main']
-        munki_repo = main_config['REPO']
+        main_config = config.get('main', {})
+        munki_repo = args.repo or main_config['REPO']
         promotions = config['promotions']
-    except (OSError, ValueError, KeyError) as error:
-        sys.exit('Could not read {0}: {1!r}'.format(conf_file, error))
+    except (OSError, ValueError, KeyError, AttributeError) as error:
+        sys.exit('Could not read {0}: {1!r}'.format(args.config, error))
     pkgsinfo = os.path.join(munki_repo, 'pkgsinfo')
     if not os.path.isdir(pkgsinfo):
         sys.exit('{0} does not exist. Is the repo mounted?'.format(pkgsinfo))
 
     start_time = datetime.now().strftime('%B %d, %Y %I:%M %p')
+    if args.dry_run:
+        print('Dry run: nothing will be changed.\n')
     notification_text = ''
     promoted_any = False
+    ok = True
     for group in promotions:
         missing = [key for key in REQUIRED_KEYS if key not in group]
         if missing:
             print('Skipping promotion group {0!r}: missing {1}'.format(
                 group.get('TITLE', '?'), ', '.join(missing)))
+            ok = False
             continue
         try:
             days = int(group['TIME'])
         except (TypeError, ValueError):
             print('Skipping promotion group {0!r}: TIME must be a number of '
                   'days'.format(group['TITLE']))
+            ok = False
             continue
         apps = group['APPS']
         if isinstance(apps, str):
@@ -57,27 +81,36 @@ def main():
         # Old template shipped ["Google Chrome, Firefox"], so split on commas
         apps = [app.strip() for entry in apps for app in entry.split(',')
                 if app.strip()]
-        updated_apps = promote_apps(pkgsinfo, apps, days,
-                                    group['PROMOTE_FROM'], group['PROMOTE_TO'])
+        updated_apps, wrote_all = promote_apps(
+            pkgsinfo, apps, days, group['PROMOTE_FROM'], group['PROMOTE_TO'],
+            args.dry_run)
+        ok = ok and wrote_all
         promoted_any = promoted_any or bool(updated_apps)
         notification_text += report(group['TITLE'], group['PROMOTE_FROM'],
                                     group['PROMOTE_TO'], updated_apps)
 
+    if args.dry_run:
+        return 0 if ok else 1
     if promoted_any:
-        makecatalogs(main_config.get('MAKECATALOGS') or DEFAULT_MAKECATALOGS,
-                     munki_repo)
+        ok = makecatalogs(
+            main_config.get('MAKECATALOGS') or DEFAULT_MAKECATALOGS,
+            munki_repo) and ok
 
-    webhook = main_config.get('TEAMS_WEBHOOK')
+    # Environment first so CI can keep the webhook in its secret store
+    webhook = os.environ.get(WEBHOOK_ENV) or main_config.get('TEAMS_WEBHOOK')
     if webhook:
-        send_teams_notification(
+        ok = send_teams_notification(
             webhook, 'Munki-Promote Run - {0}'.format(start_time),
-            notification_text)
+            notification_text) and ok
+    return 0 if ok else 1
 
 
-def promote_apps(pkgsinfo, apps, days, promote_from, promote_to):
+def promote_apps(pkgsinfo, apps, days, promote_from, promote_to,
+                 dry_run=False):
     '''Move matching pkginfo files from promote_from to promote_to.
-    Returns a list of (name, version) tuples that were promoted.'''
+    Returns ([(name, version), ...] promoted, True if every write worked).'''
     updated_apps = []
+    wrote_all = True
     cutoff = datetime.now() - timedelta(days=days)
     for dirpath, dirnames, filenames in os.walk(pkgsinfo):
         dirnames[:] = [d for d in dirnames if not d.startswith('.')]
@@ -100,15 +133,20 @@ def promote_apps(pkgsinfo, apps, days, promote_from, promote_to):
             if modified >= cutoff:
                 continue
             pkginfo['catalogs'] = [promote_to]
+            if dry_run:
+                updated_apps.append((pkginfo['name'],
+                                     pkginfo.get('version', '?')))
+                continue
             try:
                 with open(pkginfo_path, 'wb') as pkginfo_file:
                     plistlib.dump(pkginfo, pkginfo_file)
             except OSError as error:
                 print('Could not update {0}: {1}'.format(pkginfo_path, error))
+                wrote_all = False
                 continue
             updated_apps.append((pkginfo['name'],
                                  pkginfo.get('version', '?')))
-    return updated_apps
+    return updated_apps, wrote_all
 
 
 def report(title, promote_from, promote_to, updated_apps):
@@ -141,6 +179,8 @@ def makecatalogs(makecatalogs_path, munki_repo):
     except (OSError, subprocess.CalledProcessError) as error:
         print('Could not update the Munki catalogs. Please run makecatalogs.')
         print(getattr(error, 'stderr', None) or error)
+        return False
+    return True
 
 
 def send_teams_notification(webhook, title, text):
@@ -153,7 +193,9 @@ def send_teams_notification(webhook, title, text):
         urllib.request.urlopen(request, timeout=30).close()
     except OSError as error:
         print('Could not send Teams notification: {0}'.format(error))
+        return False
+    return True
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

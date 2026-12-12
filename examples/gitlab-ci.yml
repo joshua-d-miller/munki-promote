@@ -1,0 +1,11 @@
+# Copy to .gitlab-ci.yml, then add a pipeline schedule under
+# Build > Pipeline schedules. Needs a runner tagged "munki" on a machine with
+# the Munki repo locally or mounted. Optional CI/CD variables:
+# MUNKIPROMOTE_TEAMS_WEBHOOK (masked), DRY_RUN=1 for a preview run.
+promote:
+  tags: [munki]
+  resource_group: munkipromote  # never two runs at once
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" || $CI_PIPELINE_SOURCE == "web"
+  script:
+    - ./munkipromote --config munkipromote.json --repo /Volumes/munki/repo ${DRY_RUN:+--dry-run}
