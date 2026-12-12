@@ -40,7 +40,7 @@ How it works
 
 For each promotion group, any pkginfo in `PROMOTE_FROM` whose file has not been modified for `TIME` days has its catalogs set to `PROMOTE_TO`. If anything was promoted, `makecatalogs` runs afterwards. Groups with missing keys are skipped with a message.
 
-Because age is the pkginfo file's modification time, copying the repo (rsync, git checkout) resets the clock for every item.
+Age is the pkginfo file's modification time, so copying the repo (for example with rsync) resets the clock for every item. Git repos use commit dates instead; see below.
 
 Testing
 -------
@@ -74,7 +74,14 @@ Run munkipromote on a schedule from CI, on a runner or agent that has the Munki 
 
 Each example stops two runs from overlapping. Edit the repo path and the runner label to match your setup.
 
-Don't use a job that checks the Munki repo out of git: a fresh checkout gives every pkginfo a new modification time, so nothing would ever be old enough to promote.
+Munki repos stored in git
+-------------------------
+
+If the Munki repo is a git repo, an item's age is the date of the last commit that changed its pkginfo, not the file's modification time (a checkout resets those). Untracked pkginfo files still use their file time. This needs the full history: the script refuses to run on a shallow clone, where every item would look as old as the one fetched commit.
+
+[`github-actions-git-repo.yml`](examples/github-actions-git-repo.yml) runs from the Munki repo itself: full checkout, promote, then commit and push the changed `pkgsinfo` and `catalogs`. Your server then picks the change up the way it already does (pull, sync or deploy).
+
+If CI runs as a different user from the repo's owner, git may refuse to read it ("dubious ownership"). The script then warns and falls back to file times; fix it with `git config --global --add safe.directory /path/to/repo` for the CI user.
 
 Notes
 -----

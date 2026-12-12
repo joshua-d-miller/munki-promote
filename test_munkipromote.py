@@ -139,5 +139,59 @@ class MunkiPromoteTest(unittest.TestCase):
         self.assertIn('Is the repo mounted?', result.stderr)
 
 
+class GitRepoTest(MunkiPromoteTest):
+    """Same fake repo, but the Munki repo is a git repo whose files were
+    just checked out, so every file time is 'now'. Ages must come from
+    commit dates."""
+
+    def git(self, *args, days_ago=0):
+        date = '@{0} +0000'.format(int(time.time() - days_ago * 86400))
+        subprocess.run(
+            ['git', '-C', self.repo, '-c', 'user.name=t',
+             '-c', 'user.email=t@example.com'] + list(args),
+            check=True, capture_output=True,
+            env=dict(os.environ, GIT_AUTHOR_DATE=date,
+                     GIT_COMMITTER_DATE=date))
+
+    def setUp(self):
+        super().setUp()
+        self.git('init', '-q')
+        old = [os.path.relpath(self.p(n), self.repo) for n in os.listdir(
+            os.path.dirname(self.p('x'))) if n != 'ff-new.plist']
+        self.git('add', *old)
+        self.git('commit', '-q', '-m', 'old', days_ago=5)
+        self.git('add', '-A')
+        self.git('commit', '-q', '-m', 'new', days_ago=0)
+        # simulate a fresh checkout: every file time is now
+        for name in os.listdir(os.path.dirname(self.p('x'))):
+            os.utime(self.p(name), None)
+
+    def test_untracked_file_uses_file_time(self):
+        write_plist(self.p('untracked.plist'),
+                    {'name': 'Firefox', 'version': '3',
+                     'catalogs': ['testing']}, age_days=5)
+        self.assertEqual(self.run_script().returncode, 0)
+        self.assertEqual(read_catalogs(self.p('untracked.plist')),
+                         ['production'])
+
+    def test_chained_groups_promote_once_per_run(self):
+        self.config['promotions'] = [
+            {'TITLE': 'Ring1', 'APPS': ['Firefox'], 'TIME': 2,
+             'PROMOTE_FROM': 'testing', 'PROMOTE_TO': 'ring1'},
+            {'TITLE': 'Prod', 'APPS': ['Firefox'], 'TIME': 2,
+             'PROMOTE_FROM': 'ring1', 'PROMOTE_TO': 'production'}]
+        self.write_config()
+        self.assertEqual(self.run_script().returncode, 0)
+        self.assertEqual(read_catalogs(self.p('ff-old.plist')), ['ring1'])
+
+    def test_shallow_clone_refused(self):
+        shallow = os.path.join(self.tmp, 'shallow')
+        subprocess.run(['git', 'clone', '-q', '--depth', '1',
+                        'file://' + self.repo, shallow], check=True)
+        result = self.run_script('--repo', shallow)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('shallow git clone', result.stderr)
+
+
 if __name__ == '__main__':
     unittest.main()

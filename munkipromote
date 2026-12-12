@@ -5,7 +5,8 @@ Munki Promote
 Reads munkipromote.json (next to this script, or --config) and moves
 pkginfo items from one catalog to another once their pkginfo file has
 not been modified for the configured number of days, then runs
-makecatalogs. Exits non-zero if anything failed, so CI jobs go red.
+makecatalogs. In a git repo, "modified" is the last commit that touched
+the pkginfo, since checkouts reset file modification times. Exits non-zero if anything failed, so CI jobs go red.
 
 Joshua D. Miller - josh@psu.edu
 '''
@@ -54,6 +55,11 @@ def main():
     pkgsinfo = os.path.join(munki_repo, 'pkgsinfo')
     if not os.path.isdir(pkgsinfo):
         sys.exit('{0} does not exist. Is the repo mounted?'.format(pkgsinfo))
+    modified_times = git_commit_times(pkgsinfo)
+    if modified_times is None:
+        modified_times = {}
+    else:
+        print('Git repo found: using last commit dates for item ages.\n')
 
     start_time = datetime.now().strftime('%B %d, %Y %I:%M %p')
     if args.dry_run:
@@ -83,7 +89,7 @@ def main():
                 if app.strip()]
         updated_apps, wrote_all = promote_apps(
             pkgsinfo, apps, days, group['PROMOTE_FROM'], group['PROMOTE_TO'],
-            args.dry_run)
+            modified_times, args.dry_run)
         ok = ok and wrote_all
         promoted_any = promoted_any or bool(updated_apps)
         notification_text += report(group['TITLE'], group['PROMOTE_FROM'],
@@ -105,9 +111,45 @@ def main():
     return 0 if ok else 1
 
 
+def git_commit_times(pkgsinfo):
+    '''Return {absolute path: datetime of last commit touching it} when
+    pkgsinfo is in a git work tree, or None when it is not (or no git).'''
+    def git(*args):
+        return subprocess.run(
+            ['git', '-c', 'core.quotePath=false', '-C', pkgsinfo] +
+            list(args), capture_output=True, text=True, check=True).stdout
+    try:
+        toplevel = os.path.realpath(git('rev-parse', '--show-toplevel').strip())
+    except OSError:
+        return None  # git not installed
+    except subprocess.CalledProcessError as error:
+        if 'not a git repository' not in error.stderr:
+            # e.g. "dubious ownership" when CI runs as another user
+            print('Warning: git could not read {0}, using file times: {1}'
+                  .format(pkgsinfo, error.stderr.strip()))
+        return None
+    if git('rev-parse', '--is-shallow-repository').strip() == 'true':
+        # Every file would date from the one fetched commit and look old
+        sys.exit('{0} is a shallow git clone, so commit dates are wrong. '
+                 'Use a full clone (actions/checkout: fetch-depth: 0).'
+                 .format(toplevel))
+    times = {}
+    commit_time = None
+    # Newest commit first, so the first time a path appears is its latest
+    for line in git('log', '--format=@%ct', '--name-only', '--',
+                    '.').splitlines():
+        if line.startswith('@'):
+            commit_time = datetime.fromtimestamp(int(line[1:]))
+        elif line:
+            times.setdefault(os.path.join(toplevel, line), commit_time)
+    return times
+
+
 def promote_apps(pkgsinfo, apps, days, promote_from, promote_to,
-                 dry_run=False):
+                 modified_times=None, dry_run=False):
     '''Move matching pkginfo files from promote_from to promote_to.
+    modified_times maps paths to git commit dates; files missing from it
+    (untracked, or not a git repo) use the file modification time.
     Returns ([(name, version), ...] promoted, True if every write worked).'''
     updated_apps = []
     wrote_all = True
@@ -129,7 +171,11 @@ def promote_apps(pkgsinfo, apps, days, promote_from, promote_to,
                     pkginfo.get('name') not in apps or
                     promote_from not in pkginfo.get('catalogs', [])):
                 continue
-            modified = datetime.fromtimestamp(os.path.getmtime(pkginfo_path))
+            # shortcut: committed files with uncommitted edits still use the
+            # commit date; check git status if people edit live clones
+            modified = (modified_times or {}).get(os.path.realpath(
+                pkginfo_path)) or datetime.fromtimestamp(
+                    os.path.getmtime(pkginfo_path))
             if modified >= cutoff:
                 continue
             pkginfo['catalogs'] = [promote_to]
@@ -144,6 +190,9 @@ def promote_apps(pkgsinfo, apps, days, promote_from, promote_to,
                 print('Could not update {0}: {1}'.format(pkginfo_path, error))
                 wrote_all = False
                 continue
+            if modified_times is not None:
+                # Just changed: later groups must not promote it again
+                modified_times[os.path.realpath(pkginfo_path)] = datetime.now()
             updated_apps.append((pkginfo['name'],
                                  pkginfo.get('version', '?')))
     return updated_apps, wrote_all

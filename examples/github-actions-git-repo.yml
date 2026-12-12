@@ -1,0 +1,45 @@
+# For a Munki repo stored in git: copy to .github/workflows/munkipromote.yml
+# in the Munki repo itself, with munkipromote and munkipromote.json at its root.
+# Item ages come from git commit dates, so the checkout must be a full clone.
+# Needs a self-hosted runner (label "munki") with Munki's makecatalogs
+# installed. Optional secret: MUNKIPROMOTE_TEAMS_WEBHOOK.
+name: Munki promote
+
+on:
+  schedule:
+    - cron: '17 11 * * 1-5'  # UTC
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Only show what would be promoted
+        type: boolean
+        default: true
+
+concurrency:
+  group: munkipromote
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  promote:
+    runs-on: [self-hosted, munki]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # full history: commit dates are the item ages
+      - name: Promote
+        env:
+          MUNKIPROMOTE_TEAMS_WEBHOOK: ${{ secrets.MUNKIPROMOTE_TEAMS_WEBHOOK }}
+        run: >
+          ./munkipromote --config munkipromote.json --repo .
+          ${{ inputs.dry_run && '--dry-run' || '' }}
+      - name: Commit promotions
+        if: ${{ !inputs.dry_run }}
+        run: |
+          git add -A pkgsinfo catalogs
+          git diff --cached --quiet && exit 0
+          git -c user.name="munkipromote" -c user.email="munkipromote@users.noreply.github.com" \
+            commit -m "Promote Munki items ($(date -u +%F))"
+          git push
