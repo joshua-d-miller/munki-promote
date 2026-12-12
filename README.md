@@ -79,7 +79,19 @@ Munki repos stored in git
 
 If the Munki repo is a git repo, an item's age is the date of the last commit that changed its pkginfo, not the file's modification time (a checkout resets those). Untracked pkginfo files still use their file time. This needs the full history: the script refuses to run on a shallow clone, where every item would look as old as the one fetched commit.
 
-[`github-actions-git-repo.yml`](examples/github-actions-git-repo.yml) runs from the Munki repo itself: full checkout, promote, then commit and push the changed `pkgsinfo` and `catalogs`. Your server then picks the change up the way it already does (pull, sync or deploy).
+Keep `munkipromote` and its config out of the folder your web server serves, or clients can download them. In a git repo, put the Munki repo in a subfolder and serve only that:
+
+```
+.github/workflows/munkipromote.yml
+munkipromote/munkipromote
+munkipromote/munkipromote.json
+repo/                      <- Munki repo, the only folder served
+  catalogs/ manifests/ pkgs/ pkgsinfo/ ...
+```
+
+Serving only `repo/` also keeps `.git` (your whole history) and `.github` off the web. If you can't change the layout, deny those paths in your web server or leave them out of your sync to the server.
+
+[`github-actions-git-repo.yml`](examples/github-actions-git-repo.yml) uses this layout: full checkout, promote, then commit and push the changed `repo/pkgsinfo` and `repo/catalogs`. Your server then picks the change up the way it already does (pull, sync or deploy).
 
 If CI runs as a different user from the repo's owner, git may refuse to read it ("dubious ownership"). The script then warns and falls back to file times; fix it with `git config --global --add safe.directory /path/to/repo` for the CI user.
 

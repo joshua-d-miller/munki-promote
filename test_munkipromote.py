@@ -143,11 +143,12 @@ class GitRepoTest(MunkiPromoteTest):
     """Same fake repo, but the Munki repo is a git repo whose files were
     just checked out, so every file time is 'now'. Ages must come from
     commit dates."""
+    in_subfolder = False
 
     def git(self, *args, days_ago=0):
         date = '@{0} +0000'.format(int(time.time() - days_ago * 86400))
         subprocess.run(
-            ['git', '-C', self.repo, '-c', 'user.name=t',
+            ['git', '-C', self.git_root, '-c', 'user.name=t',
              '-c', 'user.email=t@example.com'] + list(args),
             check=True, capture_output=True,
             env=dict(os.environ, GIT_AUTHOR_DATE=date,
@@ -155,8 +156,9 @@ class GitRepoTest(MunkiPromoteTest):
 
     def setUp(self):
         super().setUp()
+        self.git_root = self.tmp if self.in_subfolder else self.repo
         self.git('init', '-q')
-        old = [os.path.relpath(self.p(n), self.repo) for n in os.listdir(
+        old = [os.path.relpath(self.p(n), self.git_root) for n in os.listdir(
             os.path.dirname(self.p('x'))) if n != 'ff-new.plist']
         self.git('add', *old)
         self.git('commit', '-q', '-m', 'old', days_ago=5)
@@ -187,10 +189,17 @@ class GitRepoTest(MunkiPromoteTest):
     def test_shallow_clone_refused(self):
         shallow = os.path.join(self.tmp, 'shallow')
         subprocess.run(['git', 'clone', '-q', '--depth', '1',
-                        'file://' + self.repo, shallow], check=True)
-        result = self.run_script('--repo', shallow)
+                        'file://' + self.git_root, shallow], check=True)
+        result = self.run_script('--repo', os.path.join(
+            shallow, os.path.relpath(self.repo, self.git_root)))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('shallow git clone', result.stderr)
+
+
+class GitSubfolderRepoTest(GitRepoTest):
+    """Recommended layout: the Munki repo (web root) is a subfolder of the
+    git repo, with munkipromote and its config outside it."""
+    in_subfolder = True
 
 
 if __name__ == '__main__':

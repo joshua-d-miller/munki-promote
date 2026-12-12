@@ -1,5 +1,12 @@
-# For a Munki repo stored in git: copy to .github/workflows/munkipromote.yml
-# in the Munki repo itself, with munkipromote and munkipromote.json at its root.
+# For a Munki repo stored in git. Keep munkipromote outside the folder your
+# web server serves, so clients can't download the script or its config:
+#
+#   .github/workflows/munkipromote.yml   <- this file
+#   munkipromote/munkipromote
+#   munkipromote/munkipromote.json
+#   repo/                                <- Munki repo, the only folder served
+#     catalogs/ manifests/ pkgs/ pkgsinfo/ ...
+#
 # Item ages come from git commit dates, so the checkout must be a full clone.
 # Needs a self-hosted runner (label "munki") with Munki's makecatalogs
 # installed. Optional secret: MUNKIPROMOTE_TEAMS_WEBHOOK.
@@ -33,12 +40,13 @@ jobs:
         env:
           MUNKIPROMOTE_TEAMS_WEBHOOK: ${{ secrets.MUNKIPROMOTE_TEAMS_WEBHOOK }}
         run: >
-          ./munkipromote --config munkipromote.json --repo .
+          munkipromote/munkipromote --config munkipromote/munkipromote.json
+          --repo repo
           ${{ inputs.dry_run && '--dry-run' || '' }}
       - name: Commit promotions
         if: ${{ !inputs.dry_run }}
         run: |
-          git add -A pkgsinfo catalogs
+          git add -A repo/pkgsinfo repo/catalogs
           git diff --cached --quiet && exit 0
           git -c user.name="munkipromote" -c user.email="munkipromote@users.noreply.github.com" \
             commit -m "Promote Munki items ($(date -u +%F))"
