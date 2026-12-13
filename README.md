@@ -12,6 +12,13 @@ Requirements
 
 **Your Repo accessible via SMB mount or other means**
 
+**makecatalogs** - Munki's `makecatalogs` starts with `#!/usr/local/munki/munki-python`, which only exists where Munki is installed. On a Linux server, point `MAKECATALOGS` at a small wrapper that runs it with a Python you have, for example:
+
+```
+#!/bin/sh
+exec python3 /opt/munki/code/client/makecatalogs "$@"
+```
+
 Setup
 -----
 
@@ -38,7 +45,7 @@ Copy the munkipromotetemplate.json as munkipromote.json and configure the variab
 How it works
 ------------
 
-For each promotion group, any pkginfo in `PROMOTE_FROM` whose file has not been modified for `TIME` days has its catalogs set to `PROMOTE_TO`. If anything was promoted, `makecatalogs` runs afterwards. Groups with missing keys are skipped with a message.
+For each promotion group, any pkginfo in `PROMOTE_FROM` whose file has not been modified for `TIME` days has its catalogs set to `PROMOTE_TO`. `makecatalogs` then runs on every run (except dry runs), even when nothing was promoted, so a run that failed to rebuild the catalogs is fixed by the next one. Groups with missing keys are skipped with a message.
 
 Age is the pkginfo file's modification time, so copying the repo (for example with rsync) resets the clock for every item. Git repos use commit dates instead; see below.
 
@@ -61,7 +68,7 @@ munkipromote [--config PATH] [--repo PATH] [--dry-run]
 - `--dry-run` - show what would be promoted without changing anything, running makecatalogs or sending notifications
 - `MUNKIPROMOTE_TEAMS_WEBHOOK` - environment variable; overrides `TEAMS_WEBHOOK` in the config so the webhook can live in your CI's secret store
 
-The script exits with `1` if anything failed (a promotion group with bad settings, a pkginfo that couldn't be written, makecatalogs, or the Teams notification), so a CI job shows as failed. Other promotion groups still run.
+The script exits with `1` if anything failed (a promotion group with bad settings, a pkginfo that couldn't be written, makecatalogs, or the Teams notification), so a CI job shows as failed. Other promotion groups still run, and the Teams message lists the problems under the promotions.
 
 Running in CI
 -------------

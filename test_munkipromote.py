@@ -1,4 +1,5 @@
 '''Self-test: python3 test_munkipromote.py'''
+import http.server
 import json
 import os
 import plistlib
@@ -6,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -124,6 +126,57 @@ class MunkiPromoteTest(unittest.TestCase):
         self.config['main']['MAKECATALOGS'] = '/nonexistent/makecatalogs'
         self.write_config()
         self.assertEqual(self.run_script().returncode, 1)
+
+    def test_dry_run_says_would_be(self):
+        result = self.run_script('--dry-run')
+        self.assertIn('would be promoted', result.stdout)
+        self.assertNotIn('were promoted', result.stdout)
+
+    def test_makecatalogs_runs_even_when_nothing_promoted(self):
+        # a failed rebuild must be repaired by the next run
+        self.run_script()
+        os.remove(self.marker)
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('No items', result.stdout)
+        self.assertTrue(os.path.exists(self.marker))
+
+    def test_makecatalogs_missing_interpreter_explained(self):
+        stub = os.path.join(self.tmp, 'makecatalogs')
+        with open(stub, 'w') as f:
+            f.write('#!/nonexistent/munki-python\n')
+        result = self.run_script()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('#!/nonexistent/munki-python', result.stdout)
+
+    def test_problems_sent_in_notification(self):
+        posts = []
+
+        class Hook(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                posts.append(json.loads(self.rfile.read(
+                    int(self.headers['Content-Length']))))
+                self.send_response(200)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+        server = http.server.HTTPServer(('127.0.0.1', 0), Hook)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        self.config['main']['MAKECATALOGS'] = '/nonexistent/makecatalogs'
+        self.config['promotions'].append({'TITLE': 'Broken'})
+        self.write_config()
+        result = self.run_script(env={
+            'NO_PROXY': '127.0.0.1',
+            'MUNKIPROMOTE_TEAMS_WEBHOOK':
+                'http://127.0.0.1:{0}/hook'.format(server.server_port)})
+        self.assertEqual(result.returncode, 1)
+        text = posts[0]['text']
+        self.assertIn('Google Chrome - 1', text)  # promotions still listed
+        self.assertIn('Problems', text)
+        self.assertIn("'Broken'", text)
+        self.assertIn('makecatalogs failed', text)
 
     def test_webhook_from_env_failure_fails_run(self):
         # port 9 (discard) on localhost refuses connections

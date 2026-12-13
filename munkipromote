@@ -65,21 +65,21 @@ def main():
     if args.dry_run:
         print('Dry run: nothing will be changed.\n')
     notification_text = ''
-    promoted_any = False
-    ok = True
+    problems = []
     for group in promotions:
         missing = [key for key in REQUIRED_KEYS if key not in group]
         if missing:
-            print('Skipping promotion group {0!r}: missing {1}'.format(
-                group.get('TITLE', '?'), ', '.join(missing)))
-            ok = False
+            problems.append('Skipping promotion group {0!r}: missing {1}'
+                            .format(group.get('TITLE', '?'),
+                                    ', '.join(missing)))
+            print(problems[-1])
             continue
         try:
             days = int(group['TIME'])
         except (TypeError, ValueError):
-            print('Skipping promotion group {0!r}: TIME must be a number of '
-                  'days'.format(group['TITLE']))
-            ok = False
+            problems.append('Skipping promotion group {0!r}: TIME must be a '
+                            'number of days'.format(group['TITLE']))
+            print(problems[-1])
             continue
         apps = group['APPS']
         if isinstance(apps, str):
@@ -90,25 +90,30 @@ def main():
         updated_apps, wrote_all = promote_apps(
             pkgsinfo, apps, days, group['PROMOTE_FROM'], group['PROMOTE_TO'],
             modified_times, args.dry_run)
-        ok = ok and wrote_all
-        promoted_any = promoted_any or bool(updated_apps)
+        if not wrote_all:
+            problems.append('Some pkginfo files in {0!r} could not be '
+                            'written'.format(group['TITLE']))
         notification_text += report(group['TITLE'], group['PROMOTE_FROM'],
-                                    group['PROMOTE_TO'], updated_apps)
+                                    group['PROMOTE_TO'], updated_apps,
+                                    args.dry_run)
 
     if args.dry_run:
-        return 0 if ok else 1
-    if promoted_any:
-        ok = makecatalogs(
-            main_config.get('MAKECATALOGS') or DEFAULT_MAKECATALOGS,
-            munki_repo) and ok
+        return 1 if problems else 0
+    # Every run, not just after promotions, so a failed rebuild heals itself
+    if not makecatalogs(main_config.get('MAKECATALOGS') or
+                        DEFAULT_MAKECATALOGS, munki_repo):
+        problems.append('makecatalogs failed, so the catalogs are out of date')
 
+    if problems:
+        notification_text += '\n**Problems (see the job log):**   \n' + ''.join(
+            ' • {0}   \n'.format(problem) for problem in problems)
     # Environment first so CI can keep the webhook in its secret store
     webhook = os.environ.get(WEBHOOK_ENV) or main_config.get('TEAMS_WEBHOOK')
-    if webhook:
-        ok = send_teams_notification(
+    if webhook and not send_teams_notification(
             webhook, 'Munki-Promote Run - {0}'.format(start_time),
-            notification_text) and ok
-    return 0 if ok else 1
+            notification_text):
+        return 1
+    return 1 if problems else 0
 
 
 def git_commit_times(pkgsinfo):
@@ -198,16 +203,17 @@ def promote_apps(pkgsinfo, apps, days, promote_from, promote_to,
     return updated_apps, wrote_all
 
 
-def report(title, promote_from, promote_to, updated_apps):
+def report(title, promote_from, promote_to, updated_apps, dry_run=False):
     '''Print a summary for one group and return it as markdown.'''
+    verb = 'would be' if dry_run else 'were'
     if not updated_apps:
-        text = ('No items defined in {0} were promoted to the {1} catalog '
-                'from the {2} catalog...'.format(title, promote_to,
+        text = ('No items defined in {0} {1} promoted to the {2} catalog '
+                'from the {3} catalog...'.format(title, verb, promote_to,
                                                  promote_from))
         print(text)
         return text + '   \n'
-    text = ('The following items defined in {0} were promoted to the {1} '
-            'catalog from the {2} catalog...'.format(title, promote_to,
+    text = ('The following items defined in {0} {1} promoted to the {2} '
+            'catalog from the {3} catalog...'.format(title, verb, promote_to,
                                                      promote_from))
     print(text + '\n')
     print('{0:50}{1}\n{2:50}{3}'.format('Name', 'Version', '----', '-------'))
@@ -227,9 +233,24 @@ def makecatalogs(makecatalogs_path, munki_repo):
                        capture_output=True)
     except (OSError, subprocess.CalledProcessError) as error:
         print('Could not update the Munki catalogs. Please run makecatalogs.')
-        print(getattr(error, 'stderr', None) or error)
+        if isinstance(error, OSError) and os.path.isfile(makecatalogs_path):
+            print('{0} exists but could not start: the interpreter on its '
+                  'first line ({1}) may be missing. Point MAKECATALOGS at a '
+                  'wrapper that runs it with an available Python.'.format(
+                      makecatalogs_path, first_line(makecatalogs_path)))
+        else:
+            print(getattr(error, 'stderr', None) or error)
         return False
     return True
+
+
+def first_line(path):
+    '''First line of a file, for error messages.'''
+    try:
+        with open(path, 'rb') as script:
+            return script.readline().decode('utf-8', 'replace').strip()
+    except OSError:
+        return '?'
 
 
 def send_teams_notification(webhook, title, text):
