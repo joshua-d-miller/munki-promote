@@ -26,6 +26,88 @@ def read_catalogs(path):
         return plistlib.load(f)['catalogs']
 
 
+def card_text(payload):
+    """All TextBlock text of a Teams Adaptive Card message, one per line."""
+    return '\n'.join(block['text'] for block in
+                     payload['attachments'][0]['content']['body'])
+
+
+def teams_payload_error(payload):
+    """Why Teams would reject payload, per Microsoft's documented
+    Adaptive Card message format, or None if it is valid."""
+    if not isinstance(payload, dict) or payload.get('type') != 'message':
+        return '"type" must be "message"'
+    attachments = payload.get('attachments')
+    if not isinstance(attachments, list) or not attachments:
+        return '"attachments" must be a non-empty list'
+    for attachment in attachments:
+        if (attachment.get('contentType') !=
+                'application/vnd.microsoft.card.adaptive'):
+            return 'contentType must be an Adaptive Card'
+        card = attachment.get('content') or {}
+        if card.get('type') != 'AdaptiveCard' or not card.get('version'):
+            return 'content must be an AdaptiveCard with a version'
+        for element in card.get('body', []):
+            if element.get('type') == 'TextBlock' and not element.get('text'):
+                return 'TextBlock without text'
+    return None
+
+
+class FakeWebhooks(http.server.HTTPServer):
+    """Local stand-in for Teams and Slack incoming webhooks. Each path acts
+    like one kind of endpoint; posts records the JSON received per path."""
+
+    def __init__(self):
+        self.posts = {}
+        server = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                raw = self.rfile.read(int(self.headers['Content-Length']))
+                try:
+                    payload = json.loads(raw)
+                except ValueError:
+                    return self.reply(400, 'invalid_payload')
+                server.posts[self.path] = payload
+                if self.path == '/slack-ratelimited':
+                    return self.reply(429, '')
+                if self.path == '/teams-throttled':
+                    # Connectors report throttling in a 200 response body
+                    return self.reply(200, 'Microsoft Teams endpoint '
+                                      'returned HTTP error 429')
+                if self.path.startswith('/teams'):
+                    error = teams_payload_error(payload)
+                    if error:
+                        return self.reply(400, error)
+                    if self.path == '/teams-connector':
+                        return self.reply(200, '1')
+                    return self.reply(202, '')
+                if not isinstance(payload.get('text'), str) or not payload[
+                        'text'].strip():
+                    return self.reply(400, 'no_text')
+                return self.reply(200, 'ok')
+
+            def reply(self, status, body):
+                self.send_response(status)
+                self.end_headers()
+                self.wfile.write(body.encode('utf-8'))
+
+            def log_message(self, *args):
+                pass
+
+        super().__init__(('127.0.0.1', 0), Handler)
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+    def env(self, teams=None, slack=None):
+        base = 'http://127.0.0.1:{0}'.format(self.server_port)
+        env = {'NO_PROXY': '127.0.0.1'}
+        if teams:
+            env['MUNKIPROMOTE_TEAMS_WEBHOOK'] = base + teams
+        if slack:
+            env['MUNKIPROMOTE_SLACK_WEBHOOK'] = base + slack
+        return env
+
+
 class MunkiPromoteTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
@@ -149,34 +231,66 @@ class MunkiPromoteTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn('#!/nonexistent/munki-python', result.stdout)
 
-    def test_problems_sent_in_notification(self):
-        posts = []
-
-        class Hook(http.server.BaseHTTPRequestHandler):
-            def do_POST(self):
-                posts.append(json.loads(self.rfile.read(
-                    int(self.headers['Content-Length']))))
-                self.send_response(200)
-                self.end_headers()
-
-            def log_message(self, *args):
-                pass
-        server = http.server.HTTPServer(('127.0.0.1', 0), Hook)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+    def start_webhooks(self):
+        server = FakeWebhooks()
         self.addCleanup(server.shutdown)
+        return server
+
+    def test_teams_and_slack_both_sent(self):
+        hooks = self.start_webhooks()
+        result = self.run_script(env=hooks.env(teams='/teams-workflow',
+                                               slack='/slack'))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(sorted(hooks.posts), ['/slack', '/teams-workflow'])
+        teams = card_text(hooks.posts['/teams-workflow'])
+        self.assertIn('Munki-Promote Run', teams)
+        self.assertIn('• Google Chrome - 1', teams)
+        slack = hooks.posts['/slack']['text']
+        self.assertTrue(slack.startswith('*Munki-Promote Run'), slack)
+        self.assertIn('• Google Chrome - 1', slack)
+
+    def test_teams_legacy_connector_accepted(self):
+        hooks = self.start_webhooks()
+        result = self.run_script(env=hooks.env(teams='/teams-connector'))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_teams_error_in_200_body_fails_run(self):
+        hooks = self.start_webhooks()
+        result = self.run_script(env=hooks.env(teams='/teams-throttled'))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('HTTP error 429', result.stdout)
+
+    def test_slack_rate_limited_fails_run(self):
+        hooks = self.start_webhooks()
+        result = self.run_script(env=hooks.env(slack='/slack-ratelimited'))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('Could not send Slack notification', result.stdout)
+
+    def test_slack_escapes_control_characters(self):
+        write_plist(self.p('att.plist'), {'name': 'AT&T <VPN>',
+                                          'version': '2',
+                                          'catalogs': ['testing']}, 5)
+        self.config['promotions'][0]['APPS'].append('AT&T <VPN>')
+        self.write_config()
+        hooks = self.start_webhooks()
+        self.run_script(env=hooks.env(slack='/slack'))
+        self.assertIn('AT&amp;T &lt;VPN&gt; - 2',
+                      hooks.posts['/slack']['text'])
+
+    def test_problems_sent_in_notification(self):
+        hooks = self.start_webhooks()
         self.config['main']['MAKECATALOGS'] = '/nonexistent/makecatalogs'
         self.config['promotions'].append({'TITLE': 'Broken'})
         self.write_config()
-        result = self.run_script(env={
-            'NO_PROXY': '127.0.0.1',
-            'MUNKIPROMOTE_TEAMS_WEBHOOK':
-                'http://127.0.0.1:{0}/hook'.format(server.server_port)})
+        result = self.run_script(env=hooks.env(teams='/teams-workflow',
+                                               slack='/slack'))
         self.assertEqual(result.returncode, 1)
-        text = posts[0]['text']
-        self.assertIn('Google Chrome - 1', text)  # promotions still listed
-        self.assertIn('Problems', text)
-        self.assertIn("'Broken'", text)
-        self.assertIn('makecatalogs failed', text)
+        for text in (card_text(hooks.posts['/teams-workflow']),
+                     hooks.posts['/slack']['text']):
+            self.assertIn('Google Chrome - 1', text)  # promotions listed
+            self.assertIn('Problems', text)
+            self.assertIn("'Broken'", text)
+            self.assertIn('makecatalogs failed', text)
 
     def test_webhook_from_env_failure_fails_run(self):
         # port 9 (discard) on localhost refuses connections

@@ -9,7 +9,8 @@
 #
 # Item ages come from git commit dates, so the checkout must be a full clone.
 # Needs a self-hosted runner (label "munki") with Munki's makecatalogs
-# installed. Optional secret: MUNKIPROMOTE_TEAMS_WEBHOOK.
+# installed. Optional secrets:
+# MUNKIPROMOTE_TEAMS_WEBHOOK, MUNKIPROMOTE_SLACK_WEBHOOK.
 name: Munki promote
 
 on:
@@ -39,6 +40,7 @@ jobs:
       - name: Promote
         env:
           MUNKIPROMOTE_TEAMS_WEBHOOK: ${{ secrets.MUNKIPROMOTE_TEAMS_WEBHOOK }}
+          MUNKIPROMOTE_SLACK_WEBHOOK: ${{ secrets.MUNKIPROMOTE_SLACK_WEBHOOK }}
         run: >
           munkipromote/munkipromote --config munkipromote/munkipromote.json
           --repo repo

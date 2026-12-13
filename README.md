@@ -28,7 +28,8 @@ Copy the munkipromotetemplate.json as munkipromote.json and configure the variab
   "main": {
     "REPO" : "/Volumes/munki/repo", <-- Your Munki Repo Location Here
     "MAKECATALOGS" : null, <-- Your makecatalogs location if not /usr/local/munki/makecatalogs
-    "TEAMS_WEBHOOK": "" <-- Enter your incoming WebHook here if you'd like the output to be sent to Teams
+    "TEAMS_WEBHOOK": "", <-- Teams Workflows (or older connector) webhook URL, if you want a Teams message
+    "SLACK_WEBHOOK": "" <-- Slack incoming webhook URL, if you want a Slack message
   },
   "promotions": [
     {
@@ -66,9 +67,17 @@ munkipromote [--config PATH] [--repo PATH] [--dry-run]
 - `--config` - config file to use (default: `munkipromote.json` next to the script)
 - `--repo` - Munki repo path; overrides `REPO` in the config
 - `--dry-run` - show what would be promoted without changing anything, running makecatalogs or sending notifications
-- `MUNKIPROMOTE_TEAMS_WEBHOOK` - environment variable; overrides `TEAMS_WEBHOOK` in the config so the webhook can live in your CI's secret store
+- `MUNKIPROMOTE_TEAMS_WEBHOOK` and `MUNKIPROMOTE_SLACK_WEBHOOK` - environment variables; override `TEAMS_WEBHOOK` and `SLACK_WEBHOOK` in the config so webhook URLs can live in your CI's secret store. Set either, both or neither.
 
-The script exits with `1` if anything failed (a promotion group with bad settings, a pkginfo that couldn't be written, makecatalogs, or the Teams notification), so a CI job shows as failed. Other promotion groups still run, and the Teams message lists the problems under the promotions.
+The script exits with `1` if anything failed (a promotion group with bad settings, a pkginfo that couldn't be written, makecatalogs, or a Teams or Slack notification), so a CI job shows as failed. Other promotion groups still run, and the Teams and Slack messages list the problems under the promotions.
+
+Notifications
+-------------
+
+- **Teams** gets an Adaptive Card message. For a webhook URL, in your channel open **Workflows** and use the template *Post to a channel when a webhook request is received*. Older Office 365 Connector webhook URLs accept the same message.
+- **Slack** gets a plain text message. Create a Slack app with **Incoming Webhooks** turned on and add a webhook for your channel.
+
+Webhook URLs work like passwords: anyone with the URL can post to your channel. Keep them in your CI's secret store, not in a config file in the Munki repo.
 
 Running in CI
 -------------

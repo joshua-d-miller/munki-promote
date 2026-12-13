@@ -1,7 +1,8 @@
 # Copy to .github/workflows/munkipromote.yml in the repo holding
 # munkipromote and your munkipromote.json.
 # Needs a self-hosted runner (label "munki") on a machine with the Munki repo
-# locally or mounted. Optional secret: MUNKIPROMOTE_TEAMS_WEBHOOK.
+# locally or mounted. Optional secrets:
+# MUNKIPROMOTE_TEAMS_WEBHOOK, MUNKIPROMOTE_SLACK_WEBHOOK.
 name: Munki promote
 
 on:
@@ -26,6 +27,7 @@ jobs:
       - name: Promote
         env:
           MUNKIPROMOTE_TEAMS_WEBHOOK: ${{ secrets.MUNKIPROMOTE_TEAMS_WEBHOOK }}
+          MUNKIPROMOTE_SLACK_WEBHOOK: ${{ secrets.MUNKIPROMOTE_SLACK_WEBHOOK }}
         run: >
           ./munkipromote --config munkipromote.json
           --repo /Volumes/munki/repo

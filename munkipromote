@@ -21,7 +21,10 @@ from datetime import datetime, timedelta
 
 DEFAULT_MAKECATALOGS = '/usr/local/munki/makecatalogs'
 REQUIRED_KEYS = ('TITLE', 'APPS', 'TIME', 'PROMOTE_FROM', 'PROMOTE_TO')
-WEBHOOK_ENV = 'MUNKIPROMOTE_TEAMS_WEBHOOK'
+# (service, environment variable, config key); the environment wins so CI
+# can keep webhook URLs in its secret store
+WEBHOOKS = (('Teams', 'MUNKIPROMOTE_TEAMS_WEBHOOK', 'TEAMS_WEBHOOK'),
+            ('Slack', 'MUNKIPROMOTE_SLACK_WEBHOOK', 'SLACK_WEBHOOK'))
 
 
 def parse_args():
@@ -64,7 +67,7 @@ def main():
     start_time = datetime.now().strftime('%B %d, %Y %I:%M %p')
     if args.dry_run:
         print('Dry run: nothing will be changed.\n')
-    notification_text = ''
+    notification_lines = []
     problems = []
     for group in promotions:
         missing = [key for key in REQUIRED_KEYS if key not in group]
@@ -93,9 +96,9 @@ def main():
         if not wrote_all:
             problems.append('Some pkginfo files in {0!r} could not be '
                             'written'.format(group['TITLE']))
-        notification_text += report(group['TITLE'], group['PROMOTE_FROM'],
-                                    group['PROMOTE_TO'], updated_apps,
-                                    args.dry_run)
+        notification_lines += report(group['TITLE'], group['PROMOTE_FROM'],
+                                     group['PROMOTE_TO'], updated_apps,
+                                     args.dry_run)
 
     if args.dry_run:
         return 1 if problems else 0
@@ -105,15 +108,16 @@ def main():
         problems.append('makecatalogs failed, so the catalogs are out of date')
 
     if problems:
-        notification_text += '\n**Problems (see the job log):**   \n' + ''.join(
-            ' • {0}   \n'.format(problem) for problem in problems)
-    # Environment first so CI can keep the webhook in its secret store
-    webhook = os.environ.get(WEBHOOK_ENV) or main_config.get('TEAMS_WEBHOOK')
-    if webhook and not send_teams_notification(
-            webhook, 'Munki-Promote Run - {0}'.format(start_time),
-            notification_text):
-        return 1
-    return 1 if problems else 0
+        notification_lines += ['Problems (see the job log):'] + [
+            '• ' + problem for problem in problems]
+    title = 'Munki-Promote Run - {0}'.format(start_time)
+    sent_all = True
+    for service, env_var, config_key in WEBHOOKS:
+        webhook = os.environ.get(env_var) or main_config.get(config_key)
+        if webhook and not send_notification(service, webhook, title,
+                                             notification_lines):
+            sent_all = False
+    return 1 if problems or not sent_all else 0
 
 
 def git_commit_times(pkgsinfo):
@@ -204,25 +208,25 @@ def promote_apps(pkgsinfo, apps, days, promote_from, promote_to,
 
 
 def report(title, promote_from, promote_to, updated_apps, dry_run=False):
-    '''Print a summary for one group and return it as markdown.'''
+    '''Print a summary for one group and return it as plain lines.'''
     verb = 'would be' if dry_run else 'were'
     if not updated_apps:
         text = ('No items defined in {0} {1} promoted to the {2} catalog '
                 'from the {3} catalog...'.format(title, verb, promote_to,
                                                  promote_from))
         print(text)
-        return text + '   \n'
+        return [text]
     text = ('The following items defined in {0} {1} promoted to the {2} '
             'catalog from the {3} catalog...'.format(title, verb, promote_to,
                                                      promote_from))
     print(text + '\n')
     print('{0:50}{1}\n{2:50}{3}'.format('Name', 'Version', '----', '-------'))
-    markdown = text + '   \n'
+    lines = [text]
     for name, version in updated_apps:
         print('{0:50}{1}'.format(name, version))
-        markdown += ' • {0} - {1}   \n'.format(name, version)
+        lines.append('• {0} - {1}'.format(name, version))
     print()
-    return markdown
+    return lines
 
 
 def makecatalogs(makecatalogs_path, munki_repo):
@@ -253,16 +257,44 @@ def first_line(path):
         return '?'
 
 
-def send_teams_notification(webhook, title, text):
-    '''Post the run summary to a Microsoft Teams incoming webhook.'''
-    payload = json.dumps({'title': title, 'text': text,
-                          'textformat': 'markdown'}).encode('utf-8')
+def notification_payload(service, title, lines):
+    '''Message body for a Teams or Slack incoming webhook.'''
+    if service == 'Slack':
+        # Slack treats &, < and > as control characters in message text
+        text = '\n'.join(['*{0}*'.format(title)] + lines)
+        return {'text': text.replace('&', '&amp;').replace(
+            '<', '&lt;').replace('>', '&gt;')}
+    # Adaptive Card message: accepted by Teams Workflows webhooks and by
+    # the older Office 365 Connector webhooks
+    body = [{'type': 'TextBlock', 'text': title, 'weight': 'Bolder',
+             'size': 'Medium', 'wrap': True}]
+    body += [{'type': 'TextBlock', 'text': line, 'wrap': True}
+             for line in lines]
+    return {'type': 'message', 'attachments': [{
+        'contentType': 'application/vnd.microsoft.card.adaptive',
+        'content': {
+            '$schema': 'http://adaptivecards.io/schemas/adaptive-card.json',
+            'type': 'AdaptiveCard', 'version': '1.2', 'body': body}}]}
+
+
+def send_notification(service, webhook, title, lines):
+    '''Post the run summary to a Teams or Slack incoming webhook.'''
+    payload = json.dumps(notification_payload(service, title, lines))
     request = urllib.request.Request(
-        webhook, data=payload, headers={'Content-Type': 'application/json'})
+        webhook, data=payload.encode('utf-8'),
+        headers={'Content-Type': 'application/json'})
     try:
-        urllib.request.urlopen(request, timeout=30).close()
-    except OSError as error:
-        print('Could not send Teams notification: {0}'.format(error))
+        with urllib.request.urlopen(request, timeout=30) as response:
+            reply = response.read(2000).decode('utf-8', 'replace')
+    except OSError as error:  # includes HTTP 4xx/5xx
+        detail = getattr(error, 'read', lambda: b'')()[:500].decode(
+            'utf-8', 'replace')
+        print('Could not send {0} notification: {1} {2}'.format(
+            service, error, detail).strip())
+        return False
+    # Teams connectors report some failures, like rate limits, in a 200 body
+    if 'error' in reply.lower():
+        print('Could not send {0} notification: {1}'.format(service, reply))
         return False
     return True
 

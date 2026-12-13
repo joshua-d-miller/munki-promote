@@ -1,6 +1,7 @@
 // Runs munkipromote daily on an agent that has the Munki repo locally or mounted.
-// For Teams: add a "Secret text" credential with ID munkipromote-teams-webhook.
-// Without Teams, delete the environment block (a missing credential fails the build).
+// For Teams or Slack: add "Secret text" credentials with IDs
+// munkipromote-teams-webhook / munkipromote-slack-webhook. Delete the line for
+// any you don't use (a missing credential fails the build).
 pipeline {
     agent { label 'munki' }
     triggers { cron('H 6 * * 1-5') }
@@ -11,6 +12,7 @@ pipeline {
     }
     environment {
         MUNKIPROMOTE_TEAMS_WEBHOOK = credentials('munkipromote-teams-webhook')
+        MUNKIPROMOTE_SLACK_WEBHOOK = credentials('munkipromote-slack-webhook')
     }
     stages {
         stage('Promote') {

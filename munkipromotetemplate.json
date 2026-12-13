@@ -2,7 +2,8 @@
   "main": {
     "REPO": "/Volumes/munki/repo",
     "MAKECATALOGS": null,
-    "TEAMS_WEBHOOK": ""
+    "TEAMS_WEBHOOK": "",
+    "SLACK_WEBHOOK": ""
   },
   "promotions": [
     {
