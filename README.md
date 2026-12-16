@@ -1,7 +1,7 @@
 Munki Promote
-=========
+=============
 
-This Python script will allow the user to set it up to automatically (with Jenkins or a launch daemon) check their Munki Repository and change the catalog based off the last modified time.  As of the latest update, multiple catalogs can be defined.  Each section is treated as a catalog and you define what you want to promote and from what catalog.  The munki team has indicated that this will most likely never be incorporated but you can use this script at your own discretion.
+`munkipromote` moves items in your Munki repo from one catalog to the next once they have gone unchanged for a set number of days: for example `testing` to `production` after 2 days, or through rings (`testing` to `ring1` to `production`). Run it by hand, from cron or launchd, or on a schedule in CI. It can post a summary of each run to Teams or Slack.
 
 Requirements
 ------------
@@ -10,7 +10,7 @@ Requirements
 
 **Python 3.7+** - The script runs with `python3` on your `PATH`. On a Mac with Munki installed you can use Munki's bundled Python instead: `/usr/local/munki/munki-python munkipromote`
 
-**Your Repo accessible via SMB mount or other means**
+**Access to your Munki repo** - mounted (SMB/NFS), local on the Munki server, or a git checkout
 
 **makecatalogs** - Munki's `makecatalogs` starts with `#!/usr/local/munki/munki-python`, which only exists where Munki is installed. On a Linux server, point `MAKECATALOGS` at a small wrapper that runs it with a Python you have, for example:
 
@@ -46,16 +46,20 @@ Copy the munkipromotetemplate.json as munkipromote.json and configure the variab
 How it works
 ------------
 
-For each promotion group, any pkginfo in `PROMOTE_FROM` whose file has not been modified for `TIME` days has its catalogs set to `PROMOTE_TO`. `makecatalogs` then runs on every run (except dry runs), even when nothing was promoted, so a run that failed to rebuild the catalogs is fixed by the next one. Groups with missing keys are skipped with a message.
+For each promotion group, any pkginfo in `PROMOTE_FROM` whose file has not been modified for `TIME` days has its catalogs set to `PROMOTE_TO`. `makecatalogs` then runs on every run (except dry runs), even when nothing was promoted, so a run that failed to rebuild the catalogs is fixed by the next one. Groups with missing or invalid settings are skipped with a message, and the run reports a failure.
+
+For rings, add one group per step. An item moves at most one step per run, and promoting it resets its clock, so it then waits the next group's `TIME` in its new catalog:
+
+```
+"promotions": [
+  {"TITLE": "Ring 1", "APPS": ["Firefox"], "TIME": 2,
+   "PROMOTE_FROM": "testing", "PROMOTE_TO": "ring1"},
+  {"TITLE": "Production", "APPS": ["Firefox"], "TIME": 5,
+   "PROMOTE_FROM": "ring1", "PROMOTE_TO": "production"}
+]
+```
 
 Age is the pkginfo file's modification time, so copying the repo (for example with rsync) resets the clock for every item. Git repos use commit dates instead; see below.
-
-Testing
--------
-
-```
-python3 test_munkipromote.py
-```
 
 Usage
 -----
@@ -93,7 +97,7 @@ Each example stops two runs from overlapping. Edit the repo path and the runner 
 Munki repos stored in git
 -------------------------
 
-If the Munki repo is a git repo, an item's age is the date of the last commit that changed its pkginfo, not the file's modification time (a checkout resets those). Untracked pkginfo files still use their file time. This needs the full history: the script refuses to run on a shallow clone, where every item would look as old as the one fetched commit.
+If the Munki repo is a git repo, an item's age is the date of the last commit that changed its pkginfo, not the file's modification time (a checkout resets those). Untracked pkginfo files, and files with uncommitted changes (for example promotions in a live clone that nobody committed yet), use their file time. This needs the full history: the script refuses to run on a shallow clone, where every item would look as old as the one fetched commit.
 
 Keep `munkipromote` and its config out of the folder your web server serves, or clients can download them. In a git repo, put the Munki repo in a subfolder and serve only that:
 
@@ -110,6 +114,13 @@ Serving only `repo/` also keeps `.git` (your whole history) and `.github` off th
 [`github-actions-git-repo.yml`](examples/github-actions-git-repo.yml) uses this layout: full checkout, promote, then commit and push the changed `repo/pkgsinfo` and `repo/catalogs`. Your server then picks the change up the way it already does (pull, sync or deploy).
 
 If CI runs as a different user from the repo's owner, git may refuse to read it ("dubious ownership"). The script then warns and falls back to file times; fix it with `git config --global --add safe.directory /path/to/repo` for the CI user.
+
+Testing
+-------
+
+```
+python3 test_munkipromote.py
+```
 
 Notes
 -----

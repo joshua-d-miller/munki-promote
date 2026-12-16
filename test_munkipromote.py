@@ -299,6 +299,24 @@ class MunkiPromoteTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn('Could not send Teams notification', result.stdout)
 
+    def test_promotions_entry_not_an_object(self):
+        self.config['promotions'].append('Firefox')
+        self.write_config()
+        result = self.run_script()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Skipping promotion entry 'Firefox'", result.stdout)
+        self.assertEqual(read_catalogs(self.p('ff-old.plist')),
+                         ['production'])
+
+    def test_git_repo_without_commits_uses_file_times(self):
+        if type(self) is not MunkiPromoteTest:
+            self.skipTest('needs a plain folder, not an existing git repo')
+        subprocess.run(['git', 'init', '-q', self.repo], check=True)
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(read_catalogs(self.p('ff-old.plist')),
+                         ['production'])
+
     def test_missing_repo_exits(self):
         shutil.rmtree(self.repo)
         result = self.run_script()
@@ -351,6 +369,20 @@ class GitRepoTest(MunkiPromoteTest):
              'PROMOTE_FROM': 'ring1', 'PROMOTE_TO': 'production'}]
         self.write_config()
         self.assertEqual(self.run_script().returncode, 0)
+        self.assertEqual(read_catalogs(self.p('ff-old.plist')), ['ring1'])
+
+    def test_uncommitted_promotion_waits_for_next_ring(self):
+        # Live clone, promotions not committed: the ring1 clock must start
+        # at the promotion, not at the item's old commit date
+        self.config['promotions'] = [
+            {'TITLE': 'Ring1', 'APPS': ['Firefox'], 'TIME': 2,
+             'PROMOTE_FROM': 'testing', 'PROMOTE_TO': 'ring1'},
+            {'TITLE': 'Prod', 'APPS': ['Firefox'], 'TIME': 2,
+             'PROMOTE_FROM': 'ring1', 'PROMOTE_TO': 'production'}]
+        self.write_config()
+        self.assertEqual(self.run_script().returncode, 0)
+        self.assertEqual(read_catalogs(self.p('ff-old.plist')), ['ring1'])
+        self.assertEqual(self.run_script().returncode, 0)  # next day's run
         self.assertEqual(read_catalogs(self.p('ff-old.plist')), ['ring1'])
 
     def test_shallow_clone_refused(self):

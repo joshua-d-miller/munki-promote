@@ -6,7 +6,8 @@ Reads munkipromote.json (next to this script, or --config) and moves
 pkginfo items from one catalog to another once their pkginfo file has
 not been modified for the configured number of days, then runs
 makecatalogs. In a git repo, "modified" is the last commit that touched
-the pkginfo, since checkouts reset file modification times. Exits non-zero if anything failed, so CI jobs go red.
+the pkginfo, since checkouts reset file modification times. Exits
+non-zero if anything failed, so CI jobs go red.
 
 Joshua D. Miller - josh@psu.edu
 '''
@@ -70,6 +71,11 @@ def main():
     notification_lines = []
     problems = []
     for group in promotions:
+        if not isinstance(group, dict):
+            problems.append('Skipping promotion entry {0!r}: not an object '
+                            'with TITLE, APPS, ...'.format(group))
+            print(problems[-1])
+            continue
         missing = [key for key in REQUIRED_KEYS if key not in group]
         if missing:
             problems.append('Skipping promotion group {0!r}: missing {1}'
@@ -142,15 +148,23 @@ def git_commit_times(pkgsinfo):
         sys.exit('{0} is a shallow git clone, so commit dates are wrong. '
                  'Use a full clone (actions/checkout: fetch-depth: 0).'
                  .format(toplevel))
+    try:
+        log = git('log', '--format=@%ct', '--name-only', '--', '.')
+        # Uncommitted edits (e.g. a promotion not yet committed) are newer
+        # than their last commit, so those files use their file time
+        changed = git('diff', '--name-only', 'HEAD', '--', '.').splitlines()
+    except subprocess.CalledProcessError:
+        return {}  # no commits yet: every file is untracked, use file times
     times = {}
     commit_time = None
     # Newest commit first, so the first time a path appears is its latest
-    for line in git('log', '--format=@%ct', '--name-only', '--',
-                    '.').splitlines():
+    for line in log.splitlines():
         if line.startswith('@'):
             commit_time = datetime.fromtimestamp(int(line[1:]))
         elif line:
             times.setdefault(os.path.join(toplevel, line), commit_time)
+    for line in changed:
+        times.pop(os.path.join(toplevel, line), None)
     return times
 
 
@@ -158,7 +172,8 @@ def promote_apps(pkgsinfo, apps, days, promote_from, promote_to,
                  modified_times=None, dry_run=False):
     '''Move matching pkginfo files from promote_from to promote_to.
     modified_times maps paths to git commit dates; files missing from it
-    (untracked, or not a git repo) use the file modification time.
+    (untracked, uncommitted edits, or not a git repo) use the file
+    modification time.
     Returns ([(name, version), ...] promoted, True if every write worked).'''
     updated_apps = []
     wrote_all = True
@@ -180,8 +195,6 @@ def promote_apps(pkgsinfo, apps, days, promote_from, promote_to,
                     pkginfo.get('name') not in apps or
                     promote_from not in pkginfo.get('catalogs', [])):
                 continue
-            # shortcut: committed files with uncommitted edits still use the
-            # commit date; check git status if people edit live clones
             modified = (modified_times or {}).get(os.path.realpath(
                 pkginfo_path)) or datetime.fromtimestamp(
                     os.path.getmtime(pkginfo_path))
