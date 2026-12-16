@@ -1,0 +1,32 @@
+name: Tests
+
+# The self-test (test_munkipromote.py) on Linux and macOS: promotions,
+# git-backed repos, CI behaviour and the Teams/Slack messages against fake
+# webhook servers. Runs on pull requests and on main.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 --version && git --version
+      - run: python3 test_munkipromote.py -v

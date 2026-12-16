@@ -1,0 +1,37 @@
+# Copy to .github/workflows/munkipromote.yml in the repo holding
+# munkipromote and your munkipromote.json.
+# Needs a self-hosted runner (label "munki") on a machine with the Munki repo
+# locally or mounted. Optional secrets:
+# MUNKIPROMOTE_TEAMS_WEBHOOK, MUNKIPROMOTE_SLACK_WEBHOOK.
+name: Munki promote
+
+on:
+  schedule:
+    - cron: '17 11 * * 1-5'  # UTC
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Only show what would be promoted
+        type: boolean
+        default: true
+
+concurrency:
+  group: munkipromote
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  promote:
+    runs-on: [self-hosted, munki]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Promote
+        env:
+          MUNKIPROMOTE_TEAMS_WEBHOOK: ${{ secrets.MUNKIPROMOTE_TEAMS_WEBHOOK }}
+          MUNKIPROMOTE_SLACK_WEBHOOK: ${{ secrets.MUNKIPROMOTE_SLACK_WEBHOOK }}
+        run: >
+          ./munkipromote --config munkipromote.json
+          --repo /Volumes/munki/repo
+          ${{ inputs.dry_run && '--dry-run' || '' }}

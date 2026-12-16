@@ -1,0 +1,28 @@
+// Runs munkipromote daily on an agent that has the Munki repo locally or mounted.
+// For Teams or Slack: add "Secret text" credentials with IDs
+// munkipromote-teams-webhook / munkipromote-slack-webhook. Delete the line for
+// any you don't use (a missing credential fails the build).
+pipeline {
+    agent { label 'munki' }
+    triggers { cron('H 6 * * 1-5') }
+    options { disableConcurrentBuilds() }
+    parameters {
+        booleanParam(name: 'DRY_RUN', defaultValue: false,
+                     description: 'Only show what would be promoted')
+    }
+    environment {
+        MUNKIPROMOTE_TEAMS_WEBHOOK = credentials('munkipromote-teams-webhook')
+        MUNKIPROMOTE_SLACK_WEBHOOK = credentials('munkipromote-slack-webhook')
+    }
+    stages {
+        stage('Promote') {
+            steps {
+                sh """
+                    ./munkipromote --config munkipromote.json \
+                        --repo /Volumes/munki/repo \
+                        ${params.DRY_RUN ? '--dry-run' : ''}
+                """
+            }
+        }
+    }
+}

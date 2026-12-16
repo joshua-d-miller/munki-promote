@@ -1,0 +1,51 @@
+name: Bug report
+description: Something isn't working as expected
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Never paste a real Teams or Slack webhook URL.** Remove them from any config or log you include.
+        Security problems: please report privately (see SECURITY.md), not here.
+  - type: input
+    id: version
+    attributes:
+      label: munkipromote commit or date you downloaded it
+      placeholder: e.g. 09c379f, or December 2026
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: OS and Python version
+      placeholder: e.g. macOS 26.1 with munki-python 3.12, or Ubuntu 24.04 with Python 3.12
+    validations:
+      required: true
+  - type: dropdown
+    id: runs
+    attributes:
+      label: How do you run it?
+      multiple: true
+      options: [By hand, cron or launchd, Jenkins, GitHub Actions, GitLab CI, Other CI]
+  - type: dropdown
+    id: repo
+    attributes:
+      label: Where is your Munki repo?
+      multiple: true
+      options: [Mounted share (SMB/NFS), Local on the server, Git repo, Other]
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output of `munkipromote --dry-run` (add your usual --config and --repo)
+      render: text
+  - type: textarea
+    id: config
+    attributes:
+      label: Your munkipromote.json, with webhook URLs removed
+      render: json

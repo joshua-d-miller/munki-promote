@@ -1,0 +1,55 @@
+# For a Munki repo stored in git. Keep munkipromote outside the folder your
+# web server serves, so clients can't download the script or its config:
+#
+#   .github/workflows/munkipromote.yml   <- this file
+#   munkipromote/munkipromote
+#   munkipromote/munkipromote.json
+#   repo/                                <- Munki repo, the only folder served
+#     catalogs/ manifests/ pkgs/ pkgsinfo/ ...
+#
+# Item ages come from git commit dates, so the checkout must be a full clone.
+# Needs a self-hosted runner (label "munki") with Munki's makecatalogs
+# installed. Optional secrets:
+# MUNKIPROMOTE_TEAMS_WEBHOOK, MUNKIPROMOTE_SLACK_WEBHOOK.
+name: Munki promote
+
+on:
+  schedule:
+    - cron: '17 11 * * 1-5'  # UTC
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Only show what would be promoted
+        type: boolean
+        default: true
+
+concurrency:
+  group: munkipromote
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  promote:
+    runs-on: [self-hosted, munki]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # full history: commit dates are the item ages
+      - name: Promote
+        env:
+          MUNKIPROMOTE_TEAMS_WEBHOOK: ${{ secrets.MUNKIPROMOTE_TEAMS_WEBHOOK }}
+          MUNKIPROMOTE_SLACK_WEBHOOK: ${{ secrets.MUNKIPROMOTE_SLACK_WEBHOOK }}
+        run: >
+          munkipromote/munkipromote --config munkipromote/munkipromote.json
+          --repo repo
+          ${{ inputs.dry_run && '--dry-run' || '' }}
+      - name: Commit promotions
+        if: ${{ !inputs.dry_run }}
+        run: |
+          git add -A repo/pkgsinfo repo/catalogs
+          git diff --cached --quiet && exit 0
+          git -c user.name="munkipromote" -c user.email="munkipromote@users.noreply.github.com" \
+            commit -m "Promote Munki items ($(date -u +%F))"
+          git push

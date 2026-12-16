@@ -1,205 +1,406 @@
-#!/usr/local/bin/psupython
-'''
-------------------------
-  Penn State MacAdmins
-------------------------
-Performs the following:
-  - Reads in configuration from JSON file
-  and performs automatic promotion from specified
-  catalog to specified catalog
- Notes:
-  - Example
-    - Firefox (Testing) to (Production)
--------------------------------------
-   Joshua D. Miller - josh@psu.edu
-   The Pennsylvania State University
+#!/usr/bin/env python3
+"""
+===============================================================================
+ munki-promote | Script | munkipromote
+===============================================================================
+ Version:   2.0.0
+ Author:    Joshua D. Miller, Claude
+ Created:   2014-11-10
+ Updated:   2026-12-16
 
-   Last Update: August 20, 2021
-   Python Version Tested: 3.8.0
--------------------------------------
-'''
-from __future__ import print_function
+ Purpose:
+     Moves Munki items from one catalog to the next once their pkginfo has
+     gone unchanged for a set number of days (in a git repo, since its
+     last commit), then runs makecatalogs and posts a summary to Teams or
+     Slack. Promotion groups come from munkipromote.json; chain them for
+     rings. Exits 1 if anything failed, so a CI job goes red.
+
+ Usage:
+     munkipromote [--config PATH] [--repo PATH] [--dry-run]
+     MUNKIPROMOTE_TEAMS_WEBHOOK / MUNKIPROMOTE_SLACK_WEBHOOK override the
+     webhook URLs in the config.
+===============================================================================
+ CHANGELOG
+===============================================================================
+ Version   Date         Author    Description
+ -------   ----------   -------   --------------------------------------------
+ 2.0.0     2026-12-16   joshua    For CI: --config, --repo and --dry-run, and
+                        claude    exit 1 on any failure. Git-backed repos: an
+                                  item's age is its last commit date
+                                  (uncommitted edits use the file time;
+                                  shallow clones are refused). Slack
+                                  notifications; Teams gets an Adaptive Card;
+                                  problems are listed in the message.
+                                  makecatalogs runs again, on every run. Each
+                                  promotion group is checked and skipped with
+                                  a reason; non-pkginfo files are skipped;
+                                  python3 shebang.
+
+                                  New header and section style.
+ 1.4.0     2021-08-20   joshua    JSON config instead of ConfigParser, and
+                                  Python 3 support.
+ 1.3.1     2017-09-15   joshua    check_output instead of check_call, which
+                                  hung; linting.
+ 1.3.0     2016-12-22   nick      Easier use on systems other than macOS (Nick
+                                  Phillips).
+ 1.2.0     2016-07-08   joshua    Writes the promoted pkginfo files.
+ 1.1.1     2015-05-18   joshua    Different promotion times for the same
+                                  catalog.
+ 1.1.0     2015-04-14   joshua    Multiple catalogs, one section each.
+ 1.0.0     2014-11-10   joshua    New file.
+===============================================================================
+"""
+
+import argparse
 import json
 import os
 import plistlib
 import subprocess
 import sys
+import urllib.request
 from datetime import datetime, timedelta
 
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+# ------------ #
+# | Settings | #
+# ------------ #
+# Where makecatalogs usually lives, the keys every promotion group needs, #
+# and each notification service with its environment variable and config  #
+# key.                                                                    #
+DEFAULT_MAKECATALOGS = '/usr/local/munki/makecatalogs'
+REQUIRED_KEYS = ('TITLE', 'APPS', 'TIME', 'PROMOTE_FROM', 'PROMOTE_TO')
+# (service, environment variable, config key); the environment wins so CI
+# can keep webhook URLs in its secret store
+WEBHOOKS = (('Teams', 'MUNKIPROMOTE_TEAMS_WEBHOOK', 'TEAMS_WEBHOOK'),
+            ('Slack', 'MUNKIPROMOTE_SLACK_WEBHOOK', 'SLACK_WEBHOOK'))
 
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+# ---------------- #
+# | Command line | #
+# ---------------- #
+# Every option is optional, so a config next to the script still works    #
+# with no arguments, as it always has.                                    #
+def parse_args():
+    """Command line options; all optional so old setups keep working."""
+    script_path = os.path.dirname(os.path.realpath(sys.argv[0]))
+    parser = argparse.ArgumentParser(
+        description='Promote Munki items between catalogs.')
+    parser.add_argument(
+        '--config', default=os.path.join(script_path, 'munkipromote.json'),
+        help='Path to munkipromote.json (default: next to this script)')
+    parser.add_argument(
+        '--repo', help='Munki repo path (overrides REPO in the config)')
+    parser.add_argument(
+        '--dry-run', action='store_true',
+        help='Show what would be promoted without changing anything')
+    return parser.parse_args()
+
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+# -------- #
+# | Main | #
+# -------- #
+# Check the config, run each promotion group, rebuild the catalogs, then  #
+# report. Problems don't stop the other groups; they make the run exit 1. #
 def main():
-    '''This function will read in the configuration
-    sections defined in munkipromote.json'''
-    # Read Config File
-    # Determine the path of the script
-    script_path = os.path.realpath(os.path.dirname(sys.argv[0]))
-    # Set the location of the munkipromote.conf file
-    conf_file = '{0:}/munkipromote.json'.format(script_path)
-    # Attempt to read the config file
+    """Read the config, run each promotion group, then rebuild catalogs.
+    Returns the exit code: 0 if everything worked, 1 otherwise."""
+    args = parse_args()
     try:
-        with open(conf_file, 'rb') as json_config:
+        with open(args.config, 'rb') as json_config:
             config = json.load(json_config)
-    except Exception as error:
-        print(error)
-        sys.exit(1)
-    # Read Munki Repo location
-    munki_repo = config["main"]["REPO"]
-    pkgsinfo = '{0:}/pkgsinfo'.format(munki_repo)
-    # Set up notification varaible to output to Teams
-    notification_text = ""
-    # Check that webhook is configured
-    webhook = config["main"]["TEAMS_WEBHOOK"]
-    # Take the current date
-    start_time = datetime.now().strftime('%B %d, %Y %I:%M %p')
-    # Parse Configuration file for different catalogs and
-    # their applications to promote.
-    for promotion_group in config["promotions"]:
-        config_options = dict()
-        #### Read applications to move to specified catalog
-        try:
-            config_options[0] = promotion_group['APPS']
-        except:
-            continue
-        #### Read last modified time limit (Days)
-        try:
-            config_options[1] = int(promotion_group["TIME"])
-        except:
-            continue
-        #### Read the catalog to promote from
-        try:
-            config_options[2] = promotion_group["PROMOTE_FROM"]
-        except:
-            continue
-        #### Read the catalog to promote to
-        try:
-            config_options[3] = promotion_group["PROMOTE_TO"]
-        except:
-            continue
-        #### Perform promotion of desired applications
-        try:
-            notification_text += promote_apps(
-                pkgsinfo, promotion_group["TITLE"], config_options)
-        except:
-            continue
-    print(notification_text)
-    if webhook:
-        # Build Microsoft Teams Notification
-        promote_teams_notification = {
-            'text' : notification_text,
-            'textformat' : 'markdown',
-            'title': 'Munki-Promote Run - {0:}'.format(start_time)
-        }
-        # Send notification
-        subprocess.check_call(
-            ['/usr/bin/curl', '-H', 'Content-Type: application/json',
-             '-d', json.dumps(promote_teams_notification), webhook],
-            stderr=subprocess.PIPE)
-    makecatalogspath = config["main"]["MAKECATALOGS"]
-    '''if not makecatalogspath:
-        print("Using default location for makecatalogs....")
-        makecatalogspath = '/usr/local/munki/makecatalogs'
-    makecatalogs(makecatalogspath, munki_repo)'''
-
-
-def promote_apps(repo, group, config_options):
-    '''This function will perform promotions of
-    the applications from one group to another'''
-    # Create list to append updated pkginfo/plist apps
-    updated_apps = []
-    # Working Files will handle or current file
-    # timestamp and plist
-    working_files = dict()
-    # os_walker will handle our os.walk
-    # for dirname, dirnames in filenames:
-    #  for filename in filenames:
-    os_walker = dict()
-    # Check pkginfo and plist files in Munki Repo and change their catalog
-    # based of modification time and catalog selected.
-    # Begin searching through the pkginfo directory
-    for os_walker[0], os_walker[1], os_walker[2] in os.walk(repo):
-        for os_walker[3] in os_walker[2]:
-            # Omit hidden files
-            if os_walker[3].startswith("."):
-                continue
-            # Capture Current file
-            working_file = os.path.join(os_walker[0], os_walker[3])
-            # Read PLIST file
-            with open(working_file, 'rb') as pl:
-                work_plist = plistlib.load(pl)
-            # Get last modified time of the file
-            getmtime = os.path.getmtime(working_file)
-            modifytime = datetime.fromtimestamp(getmtime)
-            # Get current time of script run
-            now = datetime.now()
-            # Change time from config into a date time
-            # First Convert the days to a timestamp
-            days_from_config = timedelta(days=config_options[1])
-            # Now set the desired file has not been modified for x days
-            desired_last_modified_time = now - days_from_config
-            # Check if the file has not been modified
-            # for time specified in config
-            if (config_options[2] in work_plist['catalogs'] and
-                modifytime < desired_last_modified_time and
-                    work_plist['name'] in config_options[0]):
-                try:
-                    # Update Catalog
-                    work_plist['catalogs'] = [config_options[3]]
-                    # Add to list of updated applications
-                    updated_apps.append(list([work_plist['name'],
-                                              work_plist['version']]))
-                    # Write the file
-                    with open(working_file, 'wb') as plist_to_write:
-                        plistlib.dump(work_plist, plist_to_write)
-                except Exception as error:
-                    print(error)
-                    print("Could not update pkginfo for {0:}"
-                          .format(working_files[0]))
-                    continue
-    # Print output of changes made
-    prepare_notification_text = ""
-    if not updated_apps:
-        print("No items defined in {0:} were promoted to the {1:} "
-              "catalog from the {2:} catalog..."
-              .format(group, config_options[3], config_options[2]))
-        prepare_notification_text += (
-            "No items defined in {0:} were promoted to the {1:} "
-            "catalog from the {2:} catalog...   \n"
-            .format(group, config_options[3], config_options[2]))
+        main_config = config.get('main', {})
+        munki_repo = args.repo or main_config['REPO']
+        promotions = config['promotions']
+    except (OSError, ValueError, KeyError, AttributeError) as error:
+        sys.exit('Could not read {0}: {1!r}'.format(args.config, error))
+    pkgsinfo = os.path.join(munki_repo, 'pkgsinfo')
+    if not os.path.isdir(pkgsinfo):
+        sys.exit('{0} does not exist. Is the repo mounted?'.format(pkgsinfo))
+    modified_times = git_commit_times(pkgsinfo)
+    if modified_times is None:
+        modified_times = {}
     else:
-        # Print the applications that were updated for each catalog
-        print("The following items defined in {0:} were promoted "
-              "to the {1:} catalog from the {2:} catalog... \n"
-              .format(group, config_options[3], config_options[2]))
-        prepare_notification_text += (
-            "The following items defined in {0:} were promoted "
-            "to the {1:} catalog from the {2:} catalog...   \n"
-            .format(group, config_options[3], config_options[2]))
-        space = 50
-        print("{0:{space}}{1:}\n{2:{space}}{3:}"
-              .format("Name", "Version", "----", "-------", space=space))
-        for name, version in updated_apps:
-            print("{0:{space}}{1:}".format(name, version, space=space))
-            prepare_notification_text += (" • {0:} - {1:}   \n".format(
-                name, version))
-        print()
+        print('Git repo found: using last commit dates for item ages.\n')
 
-    return prepare_notification_text
+    start_time = datetime.now().strftime('%B %d, %Y %I:%M %p')
+    if args.dry_run:
+        print('Dry run: nothing will be changed.\n')
+    notification_lines = []
+    problems = []
+    for group in promotions:
+        if not isinstance(group, dict):
+            problems.append('Skipping promotion entry {0!r}: not an object '
+                            'with TITLE, APPS, ...'.format(group))
+            print(problems[-1])
+            continue
+        missing = [key for key in REQUIRED_KEYS if key not in group]
+        if missing:
+            problems.append('Skipping promotion group {0!r}: missing {1}'
+                            .format(group.get('TITLE', '?'),
+                                    ', '.join(missing)))
+            print(problems[-1])
+            continue
+        try:
+            days = int(group['TIME'])
+        except (TypeError, ValueError):
+            problems.append('Skipping promotion group {0!r}: TIME must be a '
+                            'number of days'.format(group['TITLE']))
+            print(problems[-1])
+            continue
+        apps = group['APPS']
+        if isinstance(apps, str):
+            apps = [apps]
+        # Old template shipped ["Google Chrome, Firefox"], so split on commas
+        apps = [app.strip() for entry in apps for app in entry.split(',')
+                if app.strip()]
+        updated_apps, wrote_all = promote_apps(
+            pkgsinfo, apps, days, group['PROMOTE_FROM'], group['PROMOTE_TO'],
+            modified_times, args.dry_run)
+        if not wrote_all:
+            problems.append('Some pkginfo files in {0!r} could not be '
+                            'written'.format(group['TITLE']))
+        notification_lines += report(group['TITLE'], group['PROMOTE_FROM'],
+                                     group['PROMOTE_TO'], updated_apps,
+                                     args.dry_run)
 
-def makecatalogs(makecatalogspath, munki_repo):
-    '''Performs Munki makecatalogs
-    function after all promotions have
-    been completed.'''
+    if args.dry_run:
+        return 1 if problems else 0
+    # Every run, not just after promotions, so a failed rebuild heals itself
+    if not makecatalogs(main_config.get('MAKECATALOGS') or
+                        DEFAULT_MAKECATALOGS, munki_repo):
+        problems.append('makecatalogs failed, so the catalogs are out of date')
+
+    if problems:
+        notification_lines += ['Problems (see the job log):'] + [
+            '• ' + problem for problem in problems]
+    title = 'Munki-Promote Run - {0}'.format(start_time)
+    sent_all = True
+    for service, env_var, config_key in WEBHOOKS:
+        webhook = os.environ.get(env_var) or main_config.get(config_key)
+        if webhook and not send_notification(service, webhook, title,
+                                             notification_lines):
+            sent_all = False
+    return 1 if problems or not sent_all else 0
+
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+# ------------- #
+# | Item ages | #
+# ------------- #
+# In a git repo a checkout resets file times, so an item's age is the     #
+# last commit that touched its pkginfo. Untracked files and uncommitted   #
+# edits use the file time.                                                #
+def git_commit_times(pkgsinfo):
+    """Return {absolute path: datetime of last commit touching it} when
+    pkgsinfo is in a git work tree, or None when it is not (or no git)."""
+    def git(*args):
+        return subprocess.run(
+            ['git', '-c', 'core.quotePath=false', '-C', pkgsinfo] +
+            list(args), capture_output=True, text=True, check=True).stdout
     try:
-        # Update the Munki Catalogs
-        print("Updating catalogs....")
-        # Suppress the output of makecatalogs
-        subprocess.check_output(
-            [makecatalogspath, munki_repo],stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE)
-    except Exception as error:
-        print("Could not update the Munki catalogs.  Please run makecatalogs")
-        print(error)
+        toplevel = os.path.realpath(
+            git('rev-parse', '--show-toplevel').strip())
+    except OSError:
+        return None  # git not installed
+    except subprocess.CalledProcessError as error:
+        if 'not a git repository' not in error.stderr:
+            # e.g. "dubious ownership" when CI runs as another user
+            print('Warning: git could not read {0}, using file times: {1}'
+                  .format(pkgsinfo, error.stderr.strip()))
+        return None
+    if git('rev-parse', '--is-shallow-repository').strip() == 'true':
+        # Every file would date from the one fetched commit and look old
+        sys.exit('{0} is a shallow git clone, so commit dates are wrong. '
+                 'Use a full clone (actions/checkout: fetch-depth: 0).'
+                 .format(toplevel))
+    try:
+        log = git('log', '--format=@%ct', '--name-only', '--', '.')
+        # Uncommitted edits (e.g. a promotion not yet committed) are newer
+        # than their last commit, so those files use their file time
+        changed = git('diff', '--name-only', 'HEAD', '--', '.').splitlines()
+    except subprocess.CalledProcessError:
+        return {}  # no commits yet: every file is untracked, use file times
+    times = {}
+    commit_time = None
+    # Newest commit first, so the first time a path appears is its latest
+    for line in log.splitlines():
+        if line.startswith('@'):
+            commit_time = datetime.fromtimestamp(int(line[1:]))
+        elif line:
+            times.setdefault(os.path.join(toplevel, line), commit_time)
+    for line in changed:
+        times.pop(os.path.join(toplevel, line), None)
+    return times
 
 
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+# ------------- #
+# | Promotion | #
+# ------------- #
+# Move each old-enough item in a group to its next catalog, at most one   #
+# step per run, and print what moved.                                     #
+def promote_apps(pkgsinfo, apps, days, promote_from, promote_to,
+                 modified_times=None, dry_run=False):
+    """Move matching pkginfo files from promote_from to promote_to.
+    modified_times maps paths to git commit dates; files missing from it
+    (untracked, uncommitted edits, or not a git repo) use the file
+    modification time.
+    Returns ([(name, version), ...] promoted, True if every write worked)."""
+    updated_apps = []
+    wrote_all = True
+    cutoff = datetime.now() - timedelta(days=days)
+    for dirpath, dirnames, filenames in os.walk(pkgsinfo):
+        dirnames[:] = [d for d in dirnames if not d.startswith('.')]
+        for filename in filenames:
+            if filename.startswith('.'):
+                continue
+            pkginfo_path = os.path.join(dirpath, filename)
+            try:
+                with open(pkginfo_path, 'rb') as pkginfo_file:
+                    pkginfo = plistlib.load(pkginfo_file)
+            except Exception as error:  # plistlib raises several types
+                print('Skipping {0}: not a readable plist ({1})'.format(
+                    pkginfo_path, error))
+                continue
+            if (not isinstance(pkginfo, dict) or
+                    pkginfo.get('name') not in apps or
+                    promote_from not in pkginfo.get('catalogs', [])):
+                continue
+            modified = (modified_times or {}).get(os.path.realpath(
+                pkginfo_path)) or datetime.fromtimestamp(
+                    os.path.getmtime(pkginfo_path))
+            if modified >= cutoff:
+                continue
+            pkginfo['catalogs'] = [promote_to]
+            if dry_run:
+                updated_apps.append((pkginfo['name'],
+                                     pkginfo.get('version', '?')))
+                continue
+            try:
+                with open(pkginfo_path, 'wb') as pkginfo_file:
+                    plistlib.dump(pkginfo, pkginfo_file)
+            except OSError as error:
+                print('Could not update {0}: {1}'.format(pkginfo_path, error))
+                wrote_all = False
+                continue
+            if modified_times is not None:
+                # Just changed: later groups must not promote it again
+                modified_times[os.path.realpath(pkginfo_path)] = datetime.now()
+            updated_apps.append((pkginfo['name'],
+                                 pkginfo.get('version', '?')))
+    return updated_apps, wrote_all
+
+
+def report(title, promote_from, promote_to, updated_apps, dry_run=False):
+    """Print a summary for one group and return it as plain lines."""
+    verb = 'would be' if dry_run else 'were'
+    if not updated_apps:
+        text = ('No items defined in {0} {1} promoted to the {2} catalog '
+                'from the {3} catalog...'.format(title, verb, promote_to,
+                                                 promote_from))
+        print(text)
+        return [text]
+    text = ('The following items defined in {0} {1} promoted to the {2} '
+            'catalog from the {3} catalog...'.format(title, verb, promote_to,
+                                                     promote_from))
+    print(text + '\n')
+    print('{0:50}{1}\n{2:50}{3}'.format('Name', 'Version', '----', '-------'))
+    lines = [text]
+    for name, version in updated_apps:
+        print('{0:50}{1}'.format(name, version))
+        lines.append('• {0} - {1}'.format(name, version))
+    print()
+    return lines
+
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+# ------------ #
+# | Catalogs | #
+# ------------ #
+# Rebuild the catalogs on every real run, so a failed rebuild is fixed by #
+# the next run.                                                           #
+def makecatalogs(makecatalogs_path, munki_repo):
+    """Rebuild the Munki catalogs after promotions."""
+    print('Updating catalogs....')
+    try:
+        subprocess.run([makecatalogs_path, munki_repo], check=True,
+                       capture_output=True)
+    except (OSError, subprocess.CalledProcessError) as error:
+        print('Could not update the Munki catalogs. Please run makecatalogs.')
+        if isinstance(error, OSError) and os.path.isfile(makecatalogs_path):
+            print('{0} exists but could not start: the interpreter on its '
+                  'first line ({1}) may be missing. Point MAKECATALOGS at a '
+                  'wrapper that runs it with an available Python.'.format(
+                      makecatalogs_path, first_line(makecatalogs_path)))
+        else:
+            print(getattr(error, 'stderr', None) or error)
+        return False
+    return True
+
+
+def first_line(path):
+    """First line of a file, for error messages."""
+    try:
+        with open(path, 'rb') as script:
+            return script.readline().decode('utf-8', 'replace').strip()
+    except OSError:
+        return '?'
+
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+# ----------------- #
+# | Notifications | #
+# ----------------- #
+# The run summary as plain lines: an Adaptive Card for Teams, text for    #
+# Slack. A webhook URL is a secret, so it never reaches the log.          #
+def notification_payload(service, title, lines):
+    """Message body for a Teams or Slack incoming webhook."""
+    if service == 'Slack':
+        # Slack treats &, < and > as control characters in message text
+        text = '\n'.join(['*{0}*'.format(title)] + lines)
+        return {'text': text.replace('&', '&amp;').replace(
+            '<', '&lt;').replace('>', '&gt;')}
+    # Adaptive Card message: accepted by Teams Workflows webhooks and by
+    # the older Office 365 Connector webhooks
+    body = [{'type': 'TextBlock', 'text': title, 'weight': 'Bolder',
+             'size': 'Medium', 'wrap': True}]
+    body += [{'type': 'TextBlock', 'text': line, 'wrap': True}
+             for line in lines]
+    return {'type': 'message', 'attachments': [{
+        'contentType': 'application/vnd.microsoft.card.adaptive',
+        'content': {
+            '$schema': 'http://adaptivecards.io/schemas/adaptive-card.json',
+            'type': 'AdaptiveCard', 'version': '1.2', 'body': body}}]}
+
+
+def send_notification(service, webhook, title, lines):
+    """Post the run summary to a Teams or Slack incoming webhook."""
+    payload = json.dumps(notification_payload(service, title, lines))
+    request = urllib.request.Request(
+        webhook, data=payload.encode('utf-8'),
+        headers={'Content-Type': 'application/json'})
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            reply = response.read(2000).decode('utf-8', 'replace')
+    except OSError as error:  # includes HTTP 4xx/5xx
+        detail = getattr(error, 'read', lambda: b'')()[:500].decode(
+            'utf-8', 'replace')
+        print('Could not send {0} notification: {1} {2}'.format(
+            service, error, detail).strip())
+        return False
+    # Teams connectors report some failures, like rate limits, in a 200 body
+    if 'error' in reply.lower():
+        print('Could not send {0} notification: {1}'.format(service, reply))
+        return False
+    return True
+
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+# ------- #
+# | Run | #
+# ------- #
+# Exit with main's code: 0 if everything worked, 1 otherwise.             #
 if __name__ == '__main__':
-    main()
+    sys.exit(main())
