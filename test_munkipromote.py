@@ -132,7 +132,7 @@ class MunkiPromoteTest(unittest.TestCase):
         stub = os.path.join(self.tmp, 'makecatalogs')
         with open(stub, 'w') as f:
             f.write('#!/bin/sh\ntouch "{0}"\n'.format(self.marker))
-        os.chmod(stub, 0o755)
+        os.chmod(stub, 0o700)  # owner only: nobody else needs to run it
         self.config = {
             'main': {'REPO': self.repo, 'MAKECATALOGS': stub,
                      'TEAMS_WEBHOOK': ''},
