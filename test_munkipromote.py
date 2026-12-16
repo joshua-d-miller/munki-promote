@@ -23,19 +23,7 @@
 ===============================================================================
  Version   Date         Author    Description
  -------   ----------   -------   --------------------------------------------
- 2.0.0     2026-12-16   joshua    A promotions entry that isn't an object; a
-                        claude    git repo with no commits; uncommitted
-                                  promotions wait for the next ring; the
-                                  makecatalogs stub is owner-only.
-
-                                  New header and section style.
- 2.0.0     2026-12-13   joshua    Fake Teams and Slack webhook servers;
-                        claude    makecatalogs on every run; problems in the
-                                  message; dry-run wording.
- 2.0.0     2026-12-12   joshua    CI options and exit codes; every test also
-                        claude    runs on a git repo and on a git repo with
-                                  the Munki repo in a subfolder.
- 2.0.0     2026-12-10   joshua    New file.
+ 2.0.0     2026-12-16   joshua    New file.
                         claude
 ===============================================================================
 """
