@@ -1,4 +1,45 @@
-'''Self-test: python3 test_munkipromote.py'''
+"""
+===============================================================================
+ munki-promote | Tests | test_munkipromote.py
+===============================================================================
+ Version:   2.0.0
+ Author:    Joshua D. Miller, Claude
+ Created:   2026-12-10
+ Updated:   2026-12-16
+
+ Purpose:
+     Self-test for munkipromote, run offline against throwaway Munki
+     repos: promotions and rings, dry runs, config mistakes, exit codes,
+     makecatalogs failures, git-backed repos (commit dates, uncommitted
+     edits, shallow clones, a repo in a subfolder) and the Teams and Slack
+     messages against local fake webhook servers that reject anything off-
+     spec. CI runs it on Linux and macOS.
+
+ Usage:
+     python3 test_munkipromote.py        # all tests
+     python3 test_munkipromote.py -v     # each test by name
+===============================================================================
+ CHANGELOG
+===============================================================================
+ Version   Date         Author    Description
+ -------   ----------   -------   --------------------------------------------
+ 2.0.0     2026-12-16   joshua    A promotions entry that isn't an object; a
+                        claude    git repo with no commits; uncommitted
+                                  promotions wait for the next ring; the
+                                  makecatalogs stub is owner-only.
+
+                                  New header and section style.
+ 2.0.0     2026-12-13   joshua    Fake Teams and Slack webhook servers;
+                        claude    makecatalogs on every run; problems in the
+                                  message; dry-run wording.
+ 2.0.0     2026-12-12   joshua    CI options and exit codes; every test also
+                        claude    runs on a git repo and on a git repo with
+                                  the Munki repo in a subfolder.
+ 2.0.0     2026-12-10   joshua    New file.
+                        claude
+===============================================================================
+"""
+
 import http.server
 import json
 import os
@@ -11,6 +52,12 @@ import threading
 import time
 import unittest
 
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+# ----------- #
+# | Helpers | #
+# ----------- #
+# Write a pkginfo with a chosen age, read its catalogs back, and pull the #
+# text out of a Teams card.                                               #
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -32,6 +79,13 @@ def card_text(payload):
                      payload['attachments'][0]['content']['body'])
 
 
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+# ----------------- #
+# | Fake webhooks | #
+# ----------------- #
+# Local stand-ins for Teams (Workflows and older connectors) and Slack.   #
+# They accept only each service's documented message format and answer    #
+# like the real ones, errors in a 200 reply included.                     #
 def teams_payload_error(payload):
     """Why Teams would reject payload, per Microsoft's documented
     Adaptive Card message format, or None if it is valid."""
@@ -108,6 +162,12 @@ class FakeWebhooks(http.server.HTTPServer):
         return env
 
 
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+# -------------- #
+# | Plain repo | #
+# -------------- #
+# A Munki repo in an ordinary folder, as on a file share: item ages are   #
+# file times. Every test here runs again on the git layouts below.        #
 class MunkiPromoteTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
@@ -324,6 +384,13 @@ class MunkiPromoteTest(unittest.TestCase):
         self.assertIn('Is the repo mounted?', result.stderr)
 
 
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+# ------------- #
+# | Git repos | #
+# ------------- #
+# The same tests on a git repo whose files were all just checked out, so  #
+# ages must come from commit dates; then with the Munki repo in a         #
+# subfolder, the recommended layout.                                      #
 class GitRepoTest(MunkiPromoteTest):
     """Same fake repo, but the Munki repo is a git repo whose files were
     just checked out, so every file time is 'now'. Ages must come from
@@ -401,5 +468,10 @@ class GitSubfolderRepoTest(GitRepoTest):
     in_subfolder = True
 
 
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+# ------- #
+# | Run | #
+# ------- #
+# Run every test with unittest's own options, e.g. -v.                    #
 if __name__ == '__main__':
     unittest.main()
