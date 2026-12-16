@@ -6,16 +6,16 @@ name: CodeQL
 # unsafe file handling, script injection in a workflow. Findings show up on
 # the pull request and under Security → Code scanning.
 #
-# Runs on pull requests, on main (the baseline pull requests are compared
+# Runs on every pull request, on main (the baseline pull requests are compared
 # with) and weekly, since new checks arrive with CodeQL updates even when
 # the code hasn't changed.
 
 on:
   push:
     branches: [main]
+  # Every pull request, even docs-only: it's a required check, and a
+  # skipped required check would block the merge.
   pull_request:
-    paths-ignore:
-      - '**.md'
   schedule:
     - cron: '17 9 * * 3'
   workflow_dispatch:
