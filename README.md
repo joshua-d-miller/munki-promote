@@ -126,3 +126,5 @@ Notes
 -----
 
 Please keep in mind that this is a proof of concept and may not work in your environment. Feel free to contact me on [MacAdmins Slack](https://macadmins.org)
+
+Please report security problems privately; see [SECURITY.md](SECURITY.md).

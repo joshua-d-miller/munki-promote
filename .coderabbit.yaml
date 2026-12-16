@@ -1,0 +1,47 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# CodeRabbit's pull request reviews (free for public repositories). It
+# reviews each pull request on its own; comment "@coderabbitai review" to ask
+# again after more pushes.
+language: en-US
+tone_instructions: 'Be brief and concrete. Lead with security and correctness problems, then real inefficiencies. Skip pure style.'
+reviews:
+  profile: chill # fewer nitpicks; security and bugs are still reported
+  request_changes_workflow: false # comments only; the maintainer approves
+  high_level_summary: true
+  poem: false
+  sequence_diagrams: false
+  collapse_walkthrough: true
+  auto_review:
+    enabled: true
+    drafts: false
+  path_instructions:
+    - path: '**/*'
+      instructions: >-
+        munkipromote is a standard-library-only Python 3.7+ script that edits
+        a Munki repo: it moves pkginfo items between catalogs after a set
+        number of days (file time, or git commit date in a git repo), runs
+        makecatalogs, and posts a summary to Teams or Slack. It runs by hand,
+        from cron or launchd, or on a schedule in CI, on macOS and Linux.
+    - path: 'munkipromote'
+      instructions: >-
+        Check correctness first: an item must never be promoted early or
+        skip a ring, a failure must never leave pkginfo files half-written,
+        and any failure must make the run exit non-zero. Then security:
+        webhook URLs are secrets and must not reach logs or messages;
+        subprocess calls don't go through a shell; config and pkginfo
+        contents are untrusted input. Keep it to the standard library and
+        working on Python 3.7.
+    - path: 'test_munkipromote.py'
+      instructions: >-
+        Tests should check behaviour, cover the failure cases, run offline
+        (fake webhook servers on localhost only) and not depend on the
+        machine they run on.
+    - path: '{.github,examples}/**'
+      instructions: >-
+        Check for script injection from pull request titles, branch names or
+        other event text in run steps, permissions broader than needed, and
+        secrets (webhook URLs) reachable from pull requests or printed. The
+        examples are copied by users: they must stay correct and safe as
+        written.
+chat:
+  auto_reply: true

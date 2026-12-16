@@ -19,11 +19,14 @@ concurrency:
   group: munkipromote
   cancel-in-progress: false
 
+permissions:
+  contents: read
+
 jobs:
   promote:
     runs-on: [self-hosted, munki]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Promote
         env:
           MUNKIPROMOTE_TEAMS_WEBHOOK: ${{ secrets.MUNKIPROMOTE_TEAMS_WEBHOOK }}

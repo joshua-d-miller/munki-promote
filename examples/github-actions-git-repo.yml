@@ -34,7 +34,7 @@ jobs:
   promote:
     runs-on: [self-hosted, munki]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0  # full history: commit dates are the item ages
       - name: Promote
